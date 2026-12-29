@@ -40,6 +40,8 @@ npm run build
 npm start
 ```
 
+Closing the Tabline window hides it in the system tray while browser tracking and network sharing continue. Use the tray icon or launch Tabline again to reopen it. Choose **Quit Tabline** from the tray menu to save running sessions and exit.
+
 To build a distributable for your operating system:
 
 ```sh

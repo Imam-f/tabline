@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, Tray } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { detectBrowsers } = require('./browser.cjs');
@@ -9,8 +9,10 @@ const { NetworkManager } = require('./network.cjs');
 const { readSessionImport } = require('./session-import.cjs');
 
 let window;
+let tray;
 let manager;
 let quitting = false;
+let stoppingSessions = false;
 let virtualDesktopResolver;
 let network;
 const isDev = process.env.TABLINE_DEV === '1';
@@ -20,7 +22,7 @@ if (process.env.TABLINE_DATA_DIR) app.setPath('userData', path.resolve(process.e
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (window) { if (window.isMinimized()) window.restore(); window.focus(); } });
+  app.on('second-instance', showWindow);
   app.whenReady().then(() => {
     const extensionPath = app.isPackaged
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'tabline-extension')
@@ -100,20 +102,49 @@ else {
       return true;
     });
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
+    createTray();
     createWindow();
-    app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+    app.on('activate', showWindow);
   });
 
   app.on('before-quit', (event) => {
-    network?.stop();
-    if (!quitting && manager?.hasRunningSessions()) {
+    if (quitting) return;
+    if (stoppingSessions) {
       event.preventDefault();
-      quitting = true;
-      manager.stopAll().finally(() => app.quit());
+      return;
     }
+    network?.stop();
+    if (!manager?.hasRunningSessions()) {
+      quitting = true;
+      return;
+    }
+    event.preventDefault();
+    stoppingSessions = true;
+    manager.stopAll().catch((error) => console.error('Could not stop all sessions before quitting:', error)).finally(() => {
+      quitting = true;
+      app.quit();
+    });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('will-quit', () => { network?.stop(); virtualDesktopResolver?.dispose(); });
+  app.on('will-quit', () => { tray?.destroy(); network?.stop(); virtualDesktopResolver?.dispose(); });
+}
+
+function createTray() {
+  tray = new Tray(path.join(__dirname, 'tray.png'));
+  tray.setToolTip('Tabline');
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Open Tabline', click: showWindow },
+    { label: 'Quit Tabline', click: () => app.quit() },
+  ]));
+  tray.on('click', showWindow);
+}
+
+function showWindow() {
+  if (quitting || stoppingSessions) return;
+  if (!window) createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
 }
 
 function createWindow() {
@@ -122,6 +153,12 @@ function createWindow() {
     title: 'Tabline', backgroundColor: '#f8f9fb', autoHideMenuBar: true, frame: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  window.on('close', (event) => {
+    if (quitting) return;
+    event.preventDefault();
+    window.hide();
+  });
+  window.once('closed', () => { window = null; });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {
     if (url !== window.webContents.getURL()) event.preventDefault();

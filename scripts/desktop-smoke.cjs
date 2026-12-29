@@ -37,6 +37,7 @@ async function freePort() {
   const env = { ...process.env, TABLINE_SMOKE_DATA: dataDir };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.TABLINE_DEV;
+  delete env.TABLINE_DATA_DIR;
   const child = spawn(electron, ['scripts/desktop-harness.cjs', '--remote-debugging-port=0'], { cwd: path.join(__dirname, '..'), env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
@@ -184,6 +185,18 @@ async function freePort() {
     await evaluate(`document.querySelector('.launch-submit').click()`);
     await waitFor(() => evaluate(`window.tabline.getState().then(state=>state.session?.connectionMode==='attached' && state.status==='live')`), 'external session attached through UI');
     await waitFor(() => evaluate(`!!document.querySelector('.stop-button') && !document.querySelector('.modal')`), 'external session controls');
+    const windowOutput = output.length;
+    await evaluate(`document.querySelector('.window-close').click()`);
+    await waitFor(() => output.slice(windowOutput).includes('Tabline window hidden'), 'window hidden by close button');
+    const backgroundUrl = `${localUrl}/while-hidden`;
+    await externalBrowser.client.send('Target.createTarget', { url: backgroundUrl });
+    await waitFor(() => evaluate(`window.tabline.getState().then(state=>state.status==='live' && state.session.tabs.some(tab=>tab.url===${JSON.stringify(backgroundUrl)}))`), 'browser tracking while hidden');
+    const relaunch = spawn(electron, ['scripts/desktop-harness.cjs'], { cwd: path.join(__dirname, '..'), env, stdio: 'ignore' });
+    try {
+      await waitFor(() => output.slice(windowOutput).includes('Tabline window shown'), 'original window shown after relaunch');
+    } finally {
+      if (relaunch.exitCode === null) relaunch.kill();
+    }
     await evaluate(`document.querySelector('.stop-button').click()`);
     await waitFor(() => evaluate(`document.querySelector('.modal-actions .primary')?.innerText.includes('Disconnect & save')`), 'safe disconnect confirmation');
     assert.match(await evaluate(`document.querySelector('.modal-description').innerText`), /browser and tabs stay open/);
@@ -191,7 +204,7 @@ async function freePort() {
     await waitFor(() => evaluate(`window.tabline.getState().then(state=>state.status==='idle' && !!state.session?.endedAt)`), 'external timeline saved');
     assert.ok((await externalBrowser.client.send('Target.getTargets')).targetInfos.some((target) => target.url === `${localUrl}/`), 'UI disconnect must leave the external browser running');
     assert.deepEqual(rendererErrors, [], 'production renderer should have no uncaught errors');
-    console.log('PASS: production Electron UI, live tracking, local file import and errors, remote import and local restore, client waiting and network resume, remote timeline updates, and offline state.');
+    console.log('PASS: production Electron UI, background tracking and window restoration, local file import and errors, remote import and local restore, client waiting and network resume, remote timeline updates, and offline state.');
   } finally {
     if (evaluate) await evaluate(`window.tabline.stop()`).catch(() => {});
     await externalBrowser.stop();

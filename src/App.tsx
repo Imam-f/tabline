@@ -392,7 +392,7 @@ export default function App() {
       <div className="window-controls">
         <button onClick={() => api?.minimizeWindow()} aria-label="Minimize window"><Minus size={15}/></button>
         <button onClick={() => api?.toggleMaximizeWindow()} aria-label="Maximize or restore window"><Maximize2 size={13}/></button>
-        <button className="window-close" onClick={() => api?.closeWindow()} aria-label="Close window"><X size={16}/></button>
+        <button className="window-close" onClick={() => api?.closeWindow()} aria-label="Close to tray" title="Close to tray"><X size={16}/></button>
       </div>
     </header>
     <aside className="sidebar">
