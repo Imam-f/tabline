@@ -204,9 +204,9 @@ class BrowserController extends EventEmitter {
       const contents = JSON.stringify(this.session);
       if (contents === this.lastPersistedSession) return;
       const savedAt = Date.now();
-      writeJson(destination, { ...this.session, savedAt }, (value) => value?.id === this.session.id && Array.isArray(value.tabs));
+      const persisted = writeJson(destination, { ...this.session, savedAt }, (value) => value?.id === this.session.id && Array.isArray(value.tabs));
       this.session.savedAt = savedAt;
-      this.lastPersistedSession = JSON.stringify(this.session);
+      this.lastPersistedSession = persisted;
     } catch (error) { this.emit('storage-error', error.message); }
   }
 

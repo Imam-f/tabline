@@ -3,16 +3,21 @@ const path = require('node:path');
 
 // A completed temporary file is newer than the main file. A truncated one is
 // ignored, leaving the main file (or its previous version) available to recover.
-function readJson(file, validate = () => true) {
+function readJsonRaw(file, validate = () => true) {
   let lastError;
   for (const candidate of [`${file}.tmp`, file, `${file}.bak`]) {
     try {
-      const value = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+      const raw = fs.readFileSync(candidate, 'utf8');
+      const value = JSON.parse(raw);
       if (!validate(value)) throw new Error(`Invalid data in ${candidate}`);
-      return value;
+      return { raw, value };
     } catch (error) { lastError = error; }
   }
   throw lastError;
+}
+
+function readJson(file, validate = () => true) {
+  return readJsonRaw(file, validate).value;
 }
 
 function writeFlushed(file, contents) {
@@ -25,14 +30,14 @@ function writeFlushed(file, contents) {
 
 function writeJson(file, value, validate = () => true) {
   const contents = JSON.stringify(value);
-  let previous;
-  try { previous = readJson(file, validate); }
+  let previousRaw;
+  try { previousRaw = readJsonRaw(file, validate).raw; }
   catch (error) {
     // Missing or damaged data can be replaced; access and I/O failures cannot.
     if (error.code && error.code !== 'ENOENT') throw error;
   }
-  if (previous !== undefined) {
-    writeFlushed(`${file}.bak.tmp`, JSON.stringify(previous));
+  if (previousRaw !== undefined) {
+    writeFlushed(`${file}.bak.tmp`, previousRaw);
     fs.renameSync(`${file}.bak.tmp`, `${file}.bak`);
   }
   writeFlushed(`${file}.tmp`, contents);
@@ -44,6 +49,7 @@ function writeJson(file, value, validate = () => true) {
     try { fs.fsyncSync(descriptor); }
     finally { fs.closeSync(descriptor); }
   }
+  return contents;
 }
 
 function jsonFiles(directory) {

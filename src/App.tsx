@@ -98,7 +98,11 @@ export default function App() {
   const currentTab = activity ? session?.tabs.find((tab) => tab.id === currentTabId) || null : timelineTime === null ? session?.tabs.filter((tab) => !tab.closedAt && tab.active).sort((a, b) => Number(!!b.focused) - Number(!!a.focused) || Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0))[0] || null : null;
   const activeTabIds = new Set(activity?.windows.map((window) => window.tabId).filter((id): id is string => !!id) || (currentTab ? [currentTab.id] : []));
   const openTabs = session?.tabs.filter((tab) => !tab.closedAt).length || 0;
-  const connections = session?.tabs.filter((tab) => tab.openerId && session.tabs.some((parent) => parent.id === tab.openerId)).length || 0;
+  const connections = useMemo(() => {
+    if (!session?.tabs.length) return 0;
+    const ids = new Set(session.tabs.map((tab) => tab.id));
+    return session.tabs.filter((tab) => tab.openerId && ids.has(tab.openerId)).length;
+  }, [session?.tabs]);
   const filtered = useMemo(() => session?.tabs.filter((tab) => {
     const matchesQuery = `${tab.title} ${tab.url}`.toLowerCase().includes(query.toLowerCase());
     return matchesQuery && (filter === 'all' || (filter === 'open' && !tab.closedAt) || (filter === 'closed' && !!tab.closedAt) || (filter === 'linked' && !!tab.openerId));
@@ -115,7 +119,13 @@ export default function App() {
     api.getNetwork().then(setNetwork).catch((error) => setToast(error.message));
     return api.onNetwork(setNetwork);
   }, []);
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+  const needsLiveClock = page === 'workspace' && !!session && !session.endedAt && !(remote && !remotePeer?.connected);
+  useEffect(() => {
+    if (!needsLiveClock) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [needsLiveClock]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 5000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
@@ -324,8 +334,17 @@ export default function App() {
     }
     return map;
   }, [folders]);
+  const sessionsByFolder = useMemo(() => {
+    const map = new Map<string | null, SessionSummary[]>();
+    for (const item of sessions) {
+      const key = item.folderId || null;
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(item);
+    }
+    return map;
+  }, [sessions]);
   const rootFolders = folderChildren.get(null) || [];
-  const unfiledItems = sessions.filter((item) => !item.folderId);
+  const unfiledItems = sessionsByFolder.get(null) || [];
   const folderOptions = useMemo(() => {
     const options: { folder: Folder; depth: number }[] = [];
     const walk = (parentId: string | null, depth: number) => {
@@ -339,12 +358,12 @@ export default function App() {
     const addFolder = (folder: Folder) => {
       if (collapsedFolders.has(folder.id)) return;
       for (const child of folderChildren.get(folder.id) || []) addFolder(child);
-      for (const item of sessions) if (item.folderId === folder.id) ids.push(item.id);
+      for (const item of sessionsByFolder.get(folder.id) || []) ids.push(item.id);
     };
     for (const folder of rootFolders) addFolder(folder);
-    if (!collapsedFolders.has('unfiled')) for (const item of sessions) if (!item.folderId) ids.push(item.id);
+    if (!collapsedFolders.has('unfiled')) for (const item of unfiledItems) ids.push(item.id);
     return ids;
-  }, [collapsedFolders, folderChildren, rootFolders, sessions]);
+  }, [collapsedFolders, folderChildren, rootFolders, sessionsByFolder, unfiledItems]);
   function selectSession(id: string, event: React.MouseEvent<HTMLButtonElement>) {
     const toggle = event.ctrlKey || event.metaKey;
     const anchor = sessionSelectionAnchor.current;
@@ -372,7 +391,7 @@ export default function App() {
     sessionSelectionAnchor.current = id;
   }
   const renderFolder = (folder: Folder, depth: number): React.ReactNode => {
-    const items = sessions.filter((item) => item.folderId === folder.id);
+    const items = sessionsByFolder.get(folder.id) || [];
     const children = folderChildren.get(folder.id) || [];
     const collapsed = collapsedFolders.has(folder.id);
     const indent = depth * 18;
@@ -578,10 +597,15 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
   const headerHeight = 35;
   const activityRowHeight = Math.max(48, 58 * verticalZoom);
   const headingHeight = Math.max(24, 34 * verticalZoom);
+  const tabsById = useMemo(() => {
+    const map = new Map<string, { tab: BrowserTab; index: number }>();
+    allTabs.forEach((tab, index) => map.set(tab.id, { tab, index }));
+    return map;
+  }, [allTabs]);
   const activityHistory = session.activityHistory || [];
   const activityTime = activityHoverTime ?? time;
   const activity = activityHistory.filter((entry) => entry.at <= activityTime).at(-1) || null;
-  const activityDescription = activity ? `${activity.focusedWindowId === null ? 'Browser unfocused · ' : ''}${activity.windows.filter((window) => window.tabId).map((window) => `Window ${window.windowId}: ${tabTitleAt(allTabs.find((tab) => tab.id === window.tabId), activityTime)}${window.windowId === activity.focusedWindowId ? ' (focused)' : ''}`).join(' · ') || 'No active tabs'}` : 'No activity recorded yet';
+  const activityDescription = activity ? `${activity.focusedWindowId === null ? 'Browser unfocused · ' : ''}${activity.windows.filter((window) => window.tabId).map((window) => `Window ${window.windowId}: ${tabTitleAt(tabsById.get(window.tabId!)?.tab, activityTime)}${window.windowId === activity.focusedWindowId ? ' (focused)' : ''}`).join(' · ') || 'No active tabs'}` : 'No activity recorded yet';
   const activitySegments = activityHistory.map((entry, index) => ({ entry, start: Math.max(session.startedAt, entry.at), end: Math.min(session.endedAt || now, activityHistory[index + 1]?.at || session.endedAt || now) })).filter((segment) => segment.end > segment.start);
   const activityTimeFromPointer = (event: { clientX: number }) => {
     const bounds = canvasRef.current?.getBoundingClientRect();
@@ -627,7 +651,7 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
     const left = x(tab.openedAt);
     const barWidth = Math.max(8, x(tab.closedAt || now) - left);
     const showImage = thumbnails && barWidth > 160 && verticalZoom >= 1;
-    const number = allTabs.findIndex((item) => item.id === tab.id) + 1;
+    const number = (tabsById.get(tab.id)?.index ?? -1) + 1;
     return <div className={`timeline-row ${selectedId === tab.id ? 'selected' : ''} ${activeTabIds.has(tab.id) ? 'active-tab' : ''}`} key={tab.id} style={{ height: rowHeight }}>
       <span className="row-number">{String(number).padStart(2, '0')}</span>
       <button title={`${tab.title}\n${tab.originalUrl || tab.url}\nOpened ${clock(tab.openedAt)}${tab.closedAt ? ` · Closed ${clock(tab.closedAt)}` : ' · Still open'}${tab.frozen ? '\nFrozen snapshot' : ''}${tab.groupTitle ? `\nGroup: ${tab.groupTitle}` : ''}`} aria-label={`View ${tab.title}`} className={`tab-bar ${siteColor(tab)} ${tab.closedAt ? 'is-closed' : ''} ${tab.frozen ? 'is-frozen' : ''} ${selectedId === tab.id ? 'is-selected' : ''} ${activeTabIds.has(tab.id) ? 'is-active-at-time' : ''} ${barWidth < 120 ? 'compact' : ''}`} style={{ left, width: barWidth, height: barHeight, top: (rowHeight - barHeight) / 2 }} onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>
@@ -648,7 +672,7 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
       if (!openerId) return null;
       const parentY = rowY.get(openerId);
       if (parentY === undefined) return null;
-      const parent = allTabs.find((item) => item.id === openerId);
+      const parent = tabsById.get(openerId)?.tab;
       if (!parent) return null;
       const targetY = rowY.get(tab.id)!;
       const targetX = x(tab.openedAt);
@@ -660,7 +684,7 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
     })}</svg>}
     <div className="timeline-rows"><div className="activity-row" style={{ height: activityRowHeight }} role="slider" aria-label="Active tabs by second" aria-valuemin={session.startedAt} aria-valuemax={session.endedAt || now} aria-valuenow={activityTime} aria-valuetext={`${clockWithSeconds(activityTime)}: ${activityDescription}`} tabIndex={0} title={`${clockWithSeconds(activityTime)} · ${activityDescription}`} onPointerMove={(event) => setActivityHoverTime(activityTimeFromPointer(event))} onPointerLeave={() => setActivityHoverTime(null)} onClick={(event) => { const second = activityTimeFromPointer(event); if (second !== null) onTimeChange(second); }} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); onTimeChange(Math.max(session.startedAt, Math.min(session.endedAt || now, time + (event.key === 'ArrowRight' ? 1000 : -1000)))); } }}>
       <div className="activity-row-summary"><strong>ACTIVE TABS</strong><span>{clockWithSeconds(activityTime)} · {activityDescription}</span></div>
-      <div className="activity-row-track" style={{ left: padding, width: plotWidth }}>{activitySegments.map(({ entry, start, end }, index) => { const focused = entry.windows.find((window) => window.windowId === entry.focusedWindowId)?.tabId; const active = entry.windows.filter((window) => window.tabId); const tabId = focused || active[0]?.tabId; const palette = ['#8ca6d3', '#8db6a0', '#c8a87d', '#b39cc9', '#d49da9']; const hash = [...(tabId || '')].reduce((value, character) => value + character.charCodeAt(0), 0); const segmentWidth = Math.max(1, x(end) - x(start)); const title = tabId ? tabTitleAt(allTabs.find((tab) => tab.id === tabId), start) : 'No active tab'; return <span key={`${entry.at}-${index}`} className={`activity-segment ${focused ? 'focused' : ''}`} style={{ left: x(start) - padding, width: segmentWidth, backgroundColor: tabId ? palette[hash % palette.length] : '#d9dee4' }}>{segmentWidth > 80 && <span>{title}{active.length > 1 ? ` +${active.length - 1}` : ''}</span>}</span>; })}{plotWidth * 1000 / span >= 4 && <span className="activity-second-ticks" style={{ backgroundSize: `${plotWidth * 1000 / span}px 100%` }}/>}</div>
+      <div className="activity-row-track" style={{ left: padding, width: plotWidth }}>{activitySegments.map(({ entry, start, end }, index) => { const focused = entry.windows.find((window) => window.windowId === entry.focusedWindowId)?.tabId; const active = entry.windows.filter((window) => window.tabId); const tabId = focused || active[0]?.tabId; const palette = ['#8ca6d3', '#8db6a0', '#c8a87d', '#b39cc9', '#d49da9']; const hash = [...(tabId || '')].reduce((value, character) => value + character.charCodeAt(0), 0); const segmentWidth = Math.max(1, x(end) - x(start)); const title = tabId ? tabTitleAt(tabsById.get(tabId)?.tab, start) : 'No active tab'; return <span key={`${entry.at}-${index}`} className={`activity-segment ${focused ? 'focused' : ''}`} style={{ left: x(start) - padding, width: segmentWidth, backgroundColor: tabId ? palette[hash % palette.length] : '#d9dee4' }}>{segmentWidth > 80 && <span>{title}{active.length > 1 ? ` +${active.length - 1}` : ''}</span>}</span>; })}{plotWidth * 1000 / span >= 4 && <span className="activity-second-ticks" style={{ backgroundSize: `${plotWidth * 1000 / span}px 100%` }}/>}</div>
     </div>{sections.map((section) => <Fragment key={section.key}>
       <button type="button" className={`timeline-separator desktop-separator ${section.isCollapsed ? 'collapsed' : ''}`} onClick={() => onToggle(section.key)} aria-expanded={!section.isCollapsed}><span className="group-mark"><Monitor size={13}/></span><strong>{desktopLabel(section.desktop)}</strong><span className="group-count">{section.tabs.length} {section.tabs.length === 1 ? 'tab' : 'tabs'}</span><span className="separator-chevron">{section.isCollapsed ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</span></button>
       {!section.isCollapsed && section.windows.map((window) => <Fragment key={window.key}>
