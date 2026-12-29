@@ -4,12 +4,14 @@ const { BrowserController } = require('./browser.cjs');
 const { resolveActiveEndpoint } = require('./active-browser.cjs');
 
 class SessionManager extends EventEmitter {
-  constructor(dataDir, extensionPath, configureController = () => {}) {
+  constructor(dataDir, extensionPath, configureController = () => {}, ioWorker = null) {
     super();
     this.dataDir = dataDir;
     this.extensionPath = extensionPath;
     this.configureController = configureController;
+    this.ioWorker = ioWorker;
     this.storage = new BrowserController(dataDir, extensionPath);
+    if (this.ioWorker) this.storage.ioWorker = this.ioWorker;
     this.controllers = new Map();
     this.activeSessionId = null;
     this.pendingStatus = null;
@@ -18,6 +20,7 @@ class SessionManager extends EventEmitter {
 
   createController() {
     const controller = new BrowserController(this.dataDir, this.extensionPath);
+    if (this.ioWorker) controller.ioWorker = this.ioWorker;
     this.configureController(controller);
     controller.on('change', () => this.publish());
     controller.on('storage-error', (message) => {
@@ -62,6 +65,12 @@ class SessionManager extends EventEmitter {
     return [...runtime, ...saved].filter((session) => session.connectionMode !== 'attached').sort((a, b) => b.startedAt - a.startedAt)[0] || null;
   }
 
+  async latestProfileSessionAsync() {
+    const runtime = this.runtimeStates().map((state) => state.session);
+    const saved = await this.storage.listSessionsAsync();
+    return [...runtime, ...saved].filter((session) => session.connectionMode !== 'attached').sort((a, b) => b.startedAt - a.startedAt)[0] || null;
+  }
+
   async launch(options = {}) {
     const controller = this.createController();
     const sessionId = randomUUID();
@@ -72,7 +81,7 @@ class SessionManager extends EventEmitter {
     try {
       // A mirror must not inherit older companion installations or their bridge
       // addresses from another session's browser profile.
-      const source = options.mirror ? null : this.latestProfileSession();
+      const source = options.mirror ? null : await this.latestProfileSessionAsync();
       const profileSourceSessionId = options.mirror ? null : options.profileSourceSessionId || source?.id || null;
       const sourceController = this.controllers.get(profileSourceSessionId);
       const liveCookies = sourceController?.client?.send('Storage.getCookies').then((result) => result.cookies || []).catch(() => []) || Promise.resolve([]);
@@ -195,7 +204,9 @@ class SessionManager extends EventEmitter {
   }
 
   listSessions() { return this.storage.listSessions(); }
+  listSessionsAsync() { return this.storage.listSessionsAsync(); }
   loadSession(id) { return this.storage.loadSession(id); }
+  loadSessionAsync(id) { return this.storage.loadSessionAsync(id); }
   importSession(value) { return this.storage.importSession(value); }
   listFolders() { return this.storage.listFolders(); }
   createFolder(name, parentId) { return this.storage.createFolder(name, parentId); }
@@ -204,6 +215,7 @@ class SessionManager extends EventEmitter {
   setFolderParent(id, parentId) { return this.storage.setFolderParent(id, parentId); }
   setSessionFolder(sessionId, folderId) { return this.storage.setSessionFolder(sessionId, folderId); }
   reorderSession(sessionId, targetSessionId, before) { return this.storage.reorderSession(sessionId, targetSessionId, before); }
+  reorderSessionAsync(sessionId, targetSessionId, before) { return this.storage.reorderSessionAsync(sessionId, targetSessionId, before); }
 
   renameSession(id, name) {
     this.storage.renameSession(id, name);
@@ -216,6 +228,15 @@ class SessionManager extends EventEmitter {
     const controller = this.controllers.get(id);
     if (controller && ['live', 'launching', 'stopping'].includes(controller.status)) throw new Error('End this session before deleting it.');
     this.storage.deleteSession(id);
+    if (controller) this.controllers.delete(id);
+    if (this.activeSessionId === id) this.activeSessionId = this.runtimeStates().at(-1)?.session.id || null;
+    this.publish();
+  }
+
+  async deleteSessionAsync(id) {
+    const controller = this.controllers.get(id);
+    if (controller && ['live', 'launching', 'stopping'].includes(controller.status)) throw new Error('End this session before deleting it.');
+    await this.storage.deleteSessionAsync(id);
     if (controller) this.controllers.delete(id);
     if (this.activeSessionId === id) this.activeSessionId = this.runtimeStates().at(-1)?.session.id || null;
     this.publish();

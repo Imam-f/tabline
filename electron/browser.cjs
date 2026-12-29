@@ -182,6 +182,10 @@ class BrowserController extends EventEmitter {
     this.restoreResolve = null;
     this.closingBrowser = false;
     this.launchCancelled = false;
+    this.ioWorker = null;
+    this.persistInFlight = null;
+    this.persistQueued = false;
+    this.persistGeneration = 0;
     fs.mkdirSync(path.join(dataDir, 'sessions'), { recursive: true });
   }
 
@@ -189,10 +193,54 @@ class BrowserController extends EventEmitter {
   publish() {
     // Save before notifying the renderer: crashes must not strand acknowledged
     // changes behind a debounce timer, especially during continuous activity.
+    if (this.ioWorker && this.session && !this.session.endedAt) {
+      this.schedulePersistAsync();
+      return;
+    }
     this.persist();
     this.emit('change', this.snapshot());
   }
+  schedulePersistAsync() {
+    if (this.persistInFlight) {
+      this.persistQueued = true;
+      return;
+    }
+    const generation = this.persistGeneration;
+    const run = async () => {
+      try {
+        do {
+          this.persistQueued = false;
+          if (generation !== this.persistGeneration) return;
+          if (!this.session || !/^[a-f0-9-]{36}$/.test(this.session.id || '')) {
+            this.emit('change', this.snapshot());
+            continue;
+          }
+          const result = await this.ioWorker.persistSession(this.dataDir, this.session, this.lastPersistedSession);
+          if (generation !== this.persistGeneration || result?.stale) return;
+          if (result?.metadata) {
+            for (const [key, value] of Object.entries(result.metadata)) this.session[key] = value;
+          }
+          if (result?.changed) {
+            this.session.savedAt = result.savedAt;
+            this.lastPersistedSession = result.persisted;
+          }
+          this.emit('change', this.snapshot());
+        } while (this.persistQueued && generation === this.persistGeneration);
+      } catch (error) {
+        if (generation === this.persistGeneration) this.emit('storage-error', error.message);
+      } finally {
+        if (this.persistInFlight === promise) this.persistInFlight = null;
+      }
+    };
+    const promise = run();
+    this.persistInFlight = promise;
+  }
+  async flushPersist() {
+    if (this.persistInFlight) await this.persistInFlight;
+  }
   persist() {
+    this.persistGeneration++;
+    this.persistQueued = false;
     if (!this.session || !/^[a-f0-9-]{36}$/.test(this.session.id || '')) return;
     const destination = path.join(this.dataDir, 'sessions', `${this.session.id}.json`);
     try {
@@ -265,6 +313,11 @@ class BrowserController extends EventEmitter {
         return [{ id: session.id, name: session.name, startedAt: session.startedAt, endedAt: session.endedAt, browser: session.browser, ...(session.connectionMode ? { connectionMode: session.connectionMode } : {}), tabCount: session.tabs.length, folderId: session.folderId || null, order: Number.isInteger(session.order) ? session.order : null }];
       } catch { return []; }
     }).sort((a, b) => a.folderId === b.folderId ? compareSavedSessions(a, b) : b.startedAt - a.startedAt);
+  }
+
+  async listSessionsAsync() {
+    if (this.ioWorker) return this.ioWorker.listSessions(this.dataDir);
+    return this.listSessions();
   }
 
   foldersFile() { return path.join(this.dataDir, 'folders.json'); }
@@ -376,6 +429,11 @@ class BrowserController extends EventEmitter {
     }
   }
 
+  async reorderSessionAsync(sessionId, targetSessionId, before) {
+    if (this.ioWorker) return this.ioWorker.reorderSession(this.dataDir, sessionId, targetSessionId, before);
+    return this.reorderSession(sessionId, targetSessionId, before);
+  }
+
   renameSession(id, name) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid session ID');
     const trimmed = String(name || '').trim().slice(0, 80);
@@ -390,6 +448,11 @@ class BrowserController extends EventEmitter {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid session ID');
     deleteJson(path.join(this.dataDir, 'sessions', `${id}.json`));
     fs.rmSync(path.join(this.dataDir, 'profiles', id), { recursive: true, force: true, maxRetries: 12, retryDelay: 250 });
+  }
+
+  async deleteSessionAsync(id) {
+    if (this.ioWorker) return this.ioWorker.deleteSession(this.dataDir, id);
+    this.deleteSession(id);
   }
 
   loadSession(id) {
@@ -410,6 +473,11 @@ class BrowserController extends EventEmitter {
       session.tabs.forEach((tab) => { tab.openAtEnd ??= !tab.closedAt; tab.closedAt ||= endedAt; });
     }
     return session;
+  }
+
+  async loadSessionAsync(id) {
+    if (this.ioWorker) return this.ioWorker.loadSession(this.dataDir, id, this.session?.id || null);
+    return this.loadSession(id);
   }
 
   importSession(value) {
@@ -444,7 +512,12 @@ class BrowserController extends EventEmitter {
     try {
       await this.startGroupBridge();
       const profileCopySkipped = [];
-      copyBrowserDataDir(sourceProfile, profile, (entry) => profileCopySkipped.push(entry));
+      if (this.ioWorker) {
+        const copyResult = await this.ioWorker.copyBrowserDataDir(sourceProfile, profile);
+        if (copyResult?.skipped?.length) profileCopySkipped.push(...copyResult.skipped);
+      } else {
+        copyBrowserDataDir(sourceProfile, profile, (entry) => profileCopySkipped.push(entry));
+      }
       if (this.launchCancelled) throw new Error('Browser launch cancelled.');
       const runtimeExtensionPath = path.join(profile, 'tabline-companion');
       fs.rmSync(runtimeExtensionPath, { recursive: true, force: true });
@@ -1188,6 +1261,7 @@ class BrowserController extends EventEmitter {
     if (this.session?.connectionMode === 'attached') {
       this.closingBrowser = true;
       for (const tab of this.session.tabs) if (!tab.closedAt) tab.openAtEnd = true;
+      await this.flushPersist();
       this.finish();
       return;
     }
@@ -1208,6 +1282,7 @@ class BrowserController extends EventEmitter {
         await Promise.race([new Promise((resolve) => child.exitCode === null ? child.once('exit', resolve) : resolve()), delay(2000)]);
       }
     }
+    await this.flushPersist();
     this.finish();
   }
 

@@ -7,10 +7,12 @@ const { SessionManager } = require('./session-manager.cjs');
 const { VirtualDesktopResolver } = require('./virtual-desktop.cjs');
 const { NetworkManager } = require('./network.cjs');
 const { readSessionImport } = require('./session-import.cjs');
+const { IoWorkerClient } = require('./io-worker-client.cjs');
 
 let window;
 let tray;
 let manager;
+let ioWorker;
 let quitting = false;
 let stoppingSessions = false;
 let virtualDesktopResolver;
@@ -28,13 +30,14 @@ else {
       ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'tabline-extension')
       : path.join(__dirname, 'tabline-extension');
     if (process.platform === 'win32') virtualDesktopResolver = new VirtualDesktopResolver();
+    ioWorker = new IoWorkerClient();
     manager = new SessionManager(path.join(app.getPath('userData'), 'browser-data'), extensionPath, (controller) => {
       if (!virtualDesktopResolver) return;
       controller.desktopIndexResolver = (id) => virtualDesktopResolver.index(id);
       controller.desktopIndexMover = (windowId, bounds, processId, index) => virtualDesktopResolver.moveIndex(windowId, processId, bounds, index);
       controller.desktopResolver = (windowId, bounds, processId) => virtualDesktopResolver.resolve(windowId, processId, bounds);
       controller.desktopMover = (windowId, bounds, processId, desktopId) => virtualDesktopResolver.move(windowId, processId, bounds, desktopId);
-    });
+    }, ioWorker);
     manager.on('change', (state) => { if (window && !window.isDestroyed()) window.webContents.send('state:changed', state); });
     network = new NetworkManager(manager, path.join(app.getPath('userData'), 'browser-data'));
     network.on('change', (state) => { if (window && !window.isDestroyed()) window.webContents.send('network:changed', state); });
@@ -70,8 +73,8 @@ else {
     ipcMain.handle('tab:freeze', (_event, id) => manager.freezeTabById(id));
     ipcMain.handle('tab:unfreeze', (_event, id) => manager.unfreezeTabById(id));
     ipcMain.handle('tabs:freeze-all', () => manager.freezeAllTabs());
-    ipcMain.handle('sessions:list', () => manager.listSessions());
-    ipcMain.handle('sessions:load', (_event, id) => manager.loadSession(id));
+    ipcMain.handle('sessions:list', () => manager.listSessionsAsync());
+    ipcMain.handle('sessions:load', (_event, id) => manager.loadSessionAsync(id));
     ipcMain.handle('sessions:restore', (_event, id, options) => manager.restoreSession(id, options));
     ipcMain.handle('session:import', async () => {
       const result = await dialog.showOpenDialog(window, { title: 'Import session', properties: ['openFile'], filters: [{ name: 'JSON session', extensions: ['json'] }] });
@@ -84,9 +87,9 @@ else {
     ipcMain.handle('folder:delete', (_event, id) => manager.deleteFolder(id));
     ipcMain.handle('folder:move', (_event, id, parentId) => manager.setFolderParent(id, parentId));
     ipcMain.handle('session:set-folder', (_event, sessionId, folderId) => manager.setSessionFolder(sessionId, folderId));
-    ipcMain.handle('session:reorder', (_event, sessionId, targetSessionId, before) => manager.reorderSession(sessionId, targetSessionId, before));
+    ipcMain.handle('session:reorder', (_event, sessionId, targetSessionId, before) => manager.reorderSessionAsync(sessionId, targetSessionId, before));
     ipcMain.handle('session:rename', (_event, id, name) => manager.renameSession(id, name));
-    ipcMain.handle('session:delete', (_event, id) => manager.deleteSession(id));
+    ipcMain.handle('session:delete', (_event, id) => manager.deleteSessionAsync(id));
     ipcMain.handle('window:minimize', (event) => BrowserWindow.fromWebContents(event.sender)?.minimize());
     ipcMain.handle('window:toggle-maximize', (event) => {
       const senderWindow = BrowserWindow.fromWebContents(event.sender);
@@ -98,7 +101,7 @@ else {
     ipcMain.handle('session:export', async (_event, session) => {
       const result = await dialog.showSaveDialog(window, { title: 'Export session', defaultPath: `tabline-${new Date(session.startedAt).toISOString().slice(0, 10)}.json`, filters: [{ name: 'JSON session', extensions: ['json'] }] });
       if (result.canceled) return false;
-      await fs.writeFile(result.filePath, JSON.stringify(session, null, 2));
+      await ioWorker.exportSession(result.filePath, session);
       return true;
     });
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
@@ -126,7 +129,7 @@ else {
     });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('will-quit', () => { tray?.destroy(); network?.stop(); virtualDesktopResolver?.dispose(); });
+  app.on('will-quit', () => { tray?.destroy(); network?.stop(); virtualDesktopResolver?.dispose(); void ioWorker?.dispose(); });
 }
 
 function createTray() {
