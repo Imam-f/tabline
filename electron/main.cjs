@@ -153,7 +153,7 @@ function showWindow() {
 function createWindow() {
   window = new BrowserWindow({
     width: 1480, height: 960, minWidth: 1000, minHeight: 700,
-    title: 'Tabline', backgroundColor: '#f8f9fb', autoHideMenuBar: true, frame: false,
+    title: 'Tabline', backgroundColor: '#111417', autoHideMenuBar: true, frame: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   window.on('close', (event) => {

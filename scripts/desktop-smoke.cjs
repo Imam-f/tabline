@@ -63,6 +63,32 @@ async function freePort() {
     };
     await waitFor(() => evaluate(`!!document.querySelector('.launch-empty') && typeof window.tabline?.launch === 'function'`), 'sandboxed bridge and empty state');
     assert.equal(await evaluate(`typeof require`), 'undefined', 'Node integration must be disabled');
+    const key = (key) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ${JSON.stringify(key)}, bubbles: true, cancelable: true
+    }))`);
+    await key('d');
+    await waitFor(() => evaluate(`!!document.querySelector('.demo-badge')`), 'demo shortcut');
+    await key('l');
+    await waitFor(() => evaluate(`document.querySelectorAll('.tab-list-row').length === 7`), 'full list including closed tabs');
+    await evaluate(`[...document.querySelectorAll('.filters button')].find(button => button.textContent.startsWith('Closed')).click()`);
+    await waitFor(() => evaluate(`document.querySelectorAll('.tab-list-row').length === 2`), 'closed tab filter');
+    await key('/');
+    await key('n');
+    assert.ok(await evaluate(`document.activeElement.matches('[aria-label="Search tabs"]') && !document.querySelector('.modal')`), 'typing must not trigger global shortcuts');
+    await key('Enter');
+    await waitFor(() => evaluate(`document.activeElement === document.querySelector('.tab-list-row.selected')`), 'select first matching tab');
+    await key('j');
+    await waitFor(() => evaluate(`document.activeElement === document.querySelectorAll('.tab-list-row')[1]`), 'next filtered tab');
+    await key('Escape');
+    await key('t');
+    await waitFor(() => evaluate(`!document.querySelector('.tab-detail') && !!document.querySelector('.timeline-scroll')`), 'dismiss details and return to timeline');
+    await evaluate(`document.querySelector('[aria-label="Timeline position"]').focus()`);
+    await key('ArrowLeft');
+    await waitFor(() => evaluate(`!!document.querySelector('.reset-time')`), 'historical time marker');
+    await evaluate(`document.querySelector('.reset-time').click()`);
+    await waitFor(() => evaluate(`!document.querySelector('.reset-time')`), 'reset timeline position');
+    await evaluate(`document.querySelector('[aria-label="Return to current session"]').click()`);
+    await waitFor(() => evaluate(`!!document.querySelector('.launch-empty')`), 'leave demo');
     await evaluate(`document.querySelector('.page-heading .primary').click()`);
     await waitFor(() => evaluate(`!!document.querySelector('.modal')`), 'launcher dialog');
     assert.equal(await evaluate(`typeof window.tabline.attach`), 'function');
@@ -84,7 +110,7 @@ async function freePort() {
     await evaluate(`document.querySelector('.tab-bar').click()`);
     await waitFor(() => evaluate(`document.querySelector('.detail-preview img')?.src.startsWith('data:image/jpeg')`), 'real screenshot in detail panel');
     await evaluate(`document.querySelector('.stop-button').click()`);
-    await waitFor(() => evaluate(`document.querySelector('.modal h2')?.innerText === 'Call it a session?'`), 'end-session dialog');
+    await waitFor(() => evaluate(`document.querySelector('.modal h2')?.innerText === 'End session?'`), 'end-session dialog');
     await evaluate(`document.querySelector('.modal-actions .primary').click()`);
     await waitFor(() => evaluate(`!document.querySelector('.live-badge') && !document.querySelector('.modal')`), 'session stopped');
     await evaluate(`[...document.querySelectorAll('.nav-item')].find(e=>e.innerText.includes('Saved sessions')).click()`);

@@ -33,7 +33,7 @@ export default function NetworkPanel({ network, onConfigure, onView, onRestore, 
     </div>
     <div className="network-instances">
       <h2>Connected machines</h2>
-      {!network.peers.length && <p>Add each machine’s address and connection token above. Connected timelines update every two seconds.</p>}
+      {!network.peers.length && <p>No instances configured. Connected timelines refresh every two seconds.</p>}
       {network.peers.map((peer) => <article className="network-instance" key={peer.id}>
         <header><Globe2 size={18}/><div><h3>{peer.data?.name || peer.url}</h3><small>{peer.url}</small></div><span className={`badge ${peer.connected ? 'live-badge' : ''}`}>{peer.connected ? peer.data?.mode === 'client' ? 'CLIENT' : 'HOST' : 'OFFLINE'}</span></header>
         {peer.error && <p className="form-error">{peer.error} Retrying automatically.</p>}

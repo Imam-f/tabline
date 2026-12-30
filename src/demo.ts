@@ -12,7 +12,7 @@ export function demoThumbnail(site: string, accent: string, dark = false) {
 export function makeDemo(): Session {
   const start = Date.now() - 32 * 60000;
   const entries: [string, string, string, number, number | null, string | null, string, boolean][] = [
-    ['google', 'Exploring a new idea', 'https://www.google.com/search?q=building+better+interfaces', 0, 13, null, '#4285f4', false],
+    ['google', 'Building better interfaces – Google', 'https://www.google.com/search?q=building+better+interfaces', 0, 13, null, '#4285f4', false],
     ['github', 'GitHub · Build and ship software', 'https://github.com', 2, null, 'google', '#ad91ed', true],
     ['react', 'React', 'https://react.dev', 6, null, 'github', '#58c4dc', true],
     ['react-learn', 'Quick Start – React', 'https://react.dev/learn', 12, null, 'react', '#58c4dc', true],
@@ -21,10 +21,21 @@ export function makeDemo(): Session {
     ['vercel', 'Vercel: Build and deploy the web', 'https://vercel.com', 21, null, 'github', '#d7e1f5', true],
   ];
   return {
-    id: 'demo', name: 'A little productive wandering', browser: 'helium', startedAt: start, endedAt: null,
+    id: 'demo', name: 'Frontend research', browser: 'helium', startedAt: start, endedAt: null,
+    activityHistory: [
+      [0, 'google'], [2, 'github'], [6, 'react'], [10, 'figma'], [12, 'react-learn'],
+      [17, 'linear'], [21, 'vercel'], [24, 'github'], [27, 'react'],
+    ].map(([minute, id]) => ({
+      at: start + Number(minute) * 60000,
+      focusedWindowId: id === 'vercel' ? '2' : '1',
+      windows: [
+        { windowId: '1', tabId: id === 'vercel' ? 'linear' : String(id) },
+        ...(Number(minute) >= 21 ? [{ windowId: '2', tabId: 'vercel' }] : []),
+      ],
+    })),
     tabs: entries.map(([id, title, url, opened, closed, openerId, accent, dark]) => ({
       id, title, url, openedAt: start + opened * 60000, closedAt: closed === null ? null : start + closed * 60000,
-      openerId, windowId: id === 'vercel' ? '2' : '1', desktopId: 'Demo desktop', windowHistory: [{ windowId: id === 'vercel' ? '2' : '1', desktopId: 'Demo desktop', at: start + opened * 60000 }], active: id === 'react', focused: id === 'react', groupId: ['react', 'react-learn'].includes(id) ? 1 : null, groupTitle: ['react', 'react-learn'].includes(id) ? 'Learning React' : null, groupColor: ['react', 'react-learn'].includes(id) ? 'cyan' : null, groupCollapsed: false, groupHistory: [], thumbnail: demoThumbnail(id.startsWith('react') ? 'React' : id.charAt(0).toUpperCase() + id.slice(1), accent, dark),
+      openerId, windowId: id === 'vercel' ? '2' : '1', desktopId: '1', windowHistory: [{ windowId: id === 'vercel' ? '2' : '1', desktopId: '1', at: start + opened * 60000 }], active: id === 'react', focused: id === 'react', groupId: ['react', 'react-learn'].includes(id) ? 1 : null, groupTitle: ['react', 'react-learn'].includes(id) ? 'Learning React' : null, groupColor: ['react', 'react-learn'].includes(id) ? 'cyan' : null, groupCollapsed: false, groupHistory: [], thumbnail: demoThumbnail(id.startsWith('react') ? 'React' : id.charAt(0).toUpperCase() + id.slice(1), accent, dark),
       thumbnailAt: Date.now() - 12000,
       navigations: [{ url, title, at: start + opened * 60000 }],
     })),

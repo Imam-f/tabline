@@ -3,7 +3,7 @@ import {
   Activity, ArrowDownToLine, ArrowLeftRight, ArrowRight, ArrowUpDown, ArrowUpRight, ArrowUpFromLine, Check, ChevronDown,
   ChevronLeft, ChevronRight, CircleHelp, Clock3, ExternalLink, FolderClock, FolderOpen,
   FolderPlus, GitBranch, Globe2, Image, Layers3, LayoutList, Maximize2, Monitor,
-  Pencil, Plus, Radio, RefreshCw, Search, Settings2, ShieldCheck, Snowflake, Sparkles, Square, Trash2, X, Minus,
+  Pencil, Plus, Radio, RefreshCw, Search, Settings2, ShieldCheck, Snowflake, Square, Trash2, X, Minus,
 } from 'lucide-react';
 import type { AttachOptions, AppState, BrowserChoice, BrowserTab, Folder, LaunchOptions, NetworkState, Session, SessionSummary } from './types';
 import { makeDemo } from './demo';
@@ -30,7 +30,6 @@ const tabTitleAt = (tab: BrowserTab | undefined, time: number) => tab?.navigatio
 const date = (time: number) => new Date(time).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 const duration = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m`; };
 function domain(url: string) { try { return new URL(url).hostname.replace(/^www\./, '') || 'New tab'; } catch { return 'New tab'; } }
-function siteName(tab: BrowserTab) { return domain(tab.originalUrl || tab.url).split('.')[0]; }
 function siteColor(tab: BrowserTab) {
   const host = domain(tab.originalUrl || tab.url);
   if (host.includes('react')) return 'cyan';
@@ -61,7 +60,7 @@ export default function App() {
   const [showLaunch, setShowLaunch] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [showStop, setShowStop] = useState(false);
-  const [showThumbnails, setShowThumbnails] = useState(true);
+  const [showThumbnails, setShowThumbnails] = useState(false);
   const [showConnections, setShowConnections] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [verticalZoom, setVerticalZoom] = useState(1);
@@ -97,17 +96,27 @@ export default function App() {
   const currentTabId = activity?.windows.find((window) => window.windowId === activity.focusedWindowId)?.tabId || null;
   const currentTab = activity ? session?.tabs.find((tab) => tab.id === currentTabId) || null : timelineTime === null ? session?.tabs.filter((tab) => !tab.closedAt && tab.active).sort((a, b) => Number(!!b.focused) - Number(!!a.focused) || Number(b.lastActiveAt || 0) - Number(a.lastActiveAt || 0))[0] || null : null;
   const activeTabIds = new Set(activity?.windows.map((window) => window.tabId).filter((id): id is string => !!id) || (currentTab ? [currentTab.id] : []));
-  const openTabs = session?.tabs.filter((tab) => !tab.closedAt).length || 0;
-  const connections = useMemo(() => {
-    if (!session?.tabs.length) return 0;
-    const ids = new Set(session.tabs.map((tab) => tab.id));
-    return session.tabs.filter((tab) => tab.openerId && ids.has(tab.openerId)).length;
-  }, [session?.tabs]);
-  const filtered = useMemo(() => session?.tabs.filter((tab) => {
-    const matchesQuery = `${tab.title} ${tab.url}`.toLowerCase().includes(query.toLowerCase());
-    return matchesQuery && (filter === 'all' || (filter === 'open' && !tab.closedAt) || (filter === 'closed' && !!tab.closedAt) || (filter === 'linked' && !!tab.openerId));
-  }) || [], [session, query, filter]);
-  const tabsAtTimelineTime = useMemo(() => filtered.filter((tab) => tab.openedAt <= restoreTime && (!tab.closedAt || tab.closedAt > restoreTime || (restoreTime >= sessionNow && tab.openAtEnd !== false))), [filtered, restoreTime, sessionNow]);
+  const visibleTabs = useMemo(() => {
+    const tabs = session?.tabs || [];
+    if (view !== 'list' || timelineTime === null) return tabs;
+    return tabs.filter((tab) => tab.openedAt <= timelineTime && (!tab.closedAt || tab.closedAt > timelineTime ||
+      (session?.endedAt && timelineTime >= session.endedAt && tab.openAtEnd !== false)));
+  }, [session, view, timelineTime]);
+  const atMarker = view === 'list' && timelineTime !== null;
+  const matching = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return term ? visibleTabs.filter((tab) => `${tab.title} ${tab.originalUrl || tab.url}`.toLowerCase().includes(term)) : visibleTabs;
+  }, [visibleTabs, query]);
+  const filters = useMemo(() => [
+    { id: 'all', label: 'All', tabs: matching },
+    { id: 'open', label: 'Open', tabs: atMarker ? matching : matching.filter((tab) => !tab.closedAt) },
+    { id: 'closed', label: 'Closed', tabs: atMarker ? [] : matching.filter((tab) => !!tab.closedAt) },
+    { id: 'linked', label: 'Linked', tabs: matching.filter((tab) => !!tab.openerId) },
+  ], [matching, atMarker]);
+  const filtered = filters.find((option) => option.id === filter)?.tabs ?? matching;
+  const launching = state.status === 'launching' || state.status === 'stopping';
+  const idle = !session && !remote;
+  const tabRows = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!api) return;
@@ -128,13 +137,57 @@ export default function App() {
   }, [needsLiveClock]);
   useEffect(() => { if (!toast) return; const timer = setTimeout(() => setToast(null), 5000); return () => clearTimeout(timer); }, [toast]);
   useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === 'k') { event.preventDefault(); searchRef.current?.focus(); }
-      if (event.key === 'Escape') { setShowLaunch(false); setShowHelp(false); setShowStop(false); }
-    };
+    if (idle && page === 'workspace' && api) void action(refreshSessions);
+  }, [idle, page]);
+  useEffect(() => {
+    function handler(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || showLaunch || showHelp || showStop || deletingSessionIds) return;
+      const target = event.target instanceof HTMLElement ? event.target : document.body;
+      const workspace = page === 'workspace';
+      if (event.ctrlKey || event.metaKey) {
+        if (workspace && event.key.toLowerCase() === 'k' && searchRef.current) {
+          event.preventDefault();
+          searchRef.current.select();
+        }
+        return;
+      }
+      if (target === searchRef.current && event.key === 'Escape') {
+        setQuery('');
+        searchRef.current?.blur();
+        return;
+      }
+      const fromSearch = target === searchRef.current && ['Enter', 'ArrowDown', 'ArrowUp'].includes(event.key);
+      if (!fromSearch && target.matches('input, select, textarea, [contenteditable]')) return;
+      const key = event.key.toLowerCase();
+      if (key === '1') setPage('workspace');
+      else if (key === '2') void openSessions();
+      else if (key === '3') setPage('network');
+      else if (key === 'n' && !launching) setShowLaunch(true);
+      else if (key === '?') setShowHelp(true);
+      else if (workspace && idle && key === 'd') exploreDemo();
+      else if (workspace && session) {
+        if (key === '/') searchRef.current?.focus();
+        else if (key === 't') setView('timeline');
+        else if (key === 'l') setView('list');
+        else if (key === 'escape') setSelectedId(null);
+        else if (key === 'enter' && target.dataset.tabId && isLive) focusTab(target.dataset.tabId);
+        else if (fromSearch || ['arrowdown', 'arrowup', 'j', 'k'].includes(key)) {
+          const rows = Array.from(tabRows.current?.querySelectorAll<HTMLButtonElement>('[data-tab-id]') || []);
+          const index = fromSearch ? -1 : rows.findIndex((row) => row.dataset.tabId === selectedId);
+          const forward = key === 'arrowdown' || key === 'j' || key === 'enter';
+          const row = rows[index < 0 ? (forward ? 0 : rows.length - 1) : index + (forward ? 1 : -1)];
+          if (row) {
+            setSelectedId(row.dataset.tabId!);
+            row.focus({ preventScroll: true });
+            row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          }
+        } else return;
+      } else return;
+      event.preventDefault();
+    }
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, []);
+  });
   useEffect(() => { if (state.error) setToast(state.error); }, [state.error]);
   useEffect(() => { setTimelineTime(null); }, [session?.id]);
   useEffect(() => {
@@ -148,7 +201,7 @@ export default function App() {
     try { await operation(); if (success) setToast(success); } catch (error) { setToast(error instanceof Error ? error.message : 'Something went wrong. Please try again.'); }
   }
   function focusTab(id: string) {
-    if (isLive && api) void action(() => api.focusTab(id));
+    if (isLive && api && session?.tabs.some((tab) => tab.id === id && !tab.closedAt)) void action(() => api.focusTab(id));
   }
   async function exportSession() {
     if (!session) return;
@@ -228,7 +281,20 @@ export default function App() {
       setFilter('all');
     });
   }
-  function exploreDemo() { setRemote(null); setDemo(makeDemo()); setArchived(null); setSelectedId('react'); setPage('workspace'); setShowLaunch(false); setQuery(''); setFilter('all'); }
+  async function viewSaved(id: string) {
+    await action(async () => {
+      setArchived(await api!.loadSession(id));
+      setRemote(null);
+      setDemo(null);
+      setSelectedSessionIds(new Set());
+      sessionSelectionAnchor.current = null;
+      setSelectedId(null);
+      setPage('workspace');
+      setQuery('');
+      setFilter('all');
+    });
+  }
+  function exploreDemo() { setRemote(null); setDemo(makeDemo()); setTimelineTime(null); setArchived(null); setSelectedId('react'); setPage('workspace'); setShowLaunch(false); setQuery(''); setFilter('all'); }
   function toggleFolder(id: string) { setCollapsedFolders((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next; }); }
   function startCreateFolder() { setCreatingFolder(true); setCreatingSubfolder(null); setFolderName(''); setEditingFolderId(null); }
   function startCreateSubfolder(parentId: string) { setCreatingSubfolder(parentId); setCreatingFolder(false); setFolderName(''); setEditingFolderId(null); }
@@ -404,67 +470,123 @@ export default function App() {
       {collapsed && <div className="folder-separator" style={{ marginLeft: contentIndent }}/>}
     </div>;
   };
-  const renderSession = (item: SessionSummary, indent: number): React.ReactNode => <SessionRow key={item.id} item={item} options={folderOptions} indent={indent} onMove={moveSession} disabled={selectedSessionIds.size > 1} renameDisabled={selectedSessionIds.size > 1} selected={selectedSessionIds.has(item.id)} onSelect={(event) => selectSession(item.id, event)} dragging={dragging?.type === 'session' && dragging.ids.includes(item.id)} dropPosition={sessionDropTarget?.id === item.id ? sessionDropTarget.position : null} onDragStart={(event) => beginDrag('session', item.id, event)} onDragEnd={endDrag} onDragOver={(event) => dragOverSession(item.id, event)} onDrop={(event) => dropOnSession(item.id, event)} onView={() => action(async () => { setArchived(await api!.loadSession(item.id)); setRemote(null); setDemo(null); setSelectedSessionIds(new Set()); sessionSelectionAnchor.current = null; setSelectedId(null); setPage('workspace'); setQuery(''); setFilter('all'); })} onRestore={() => restoreSession(item)} editing={editingSessionId === item.id && selectedSessionIds.size < 2} sessionName={sessionName} onSessionNameChange={setSessionName} onRenameStart={() => { if (selectedSessionIds.size < 2) startRenameSession(item); }} onRenameSave={renameSession} onRenameCancel={cancelRenameSession} onDelete={() => requestDeleteSession(item.id)}/>;
+  const renderSession = (item: SessionSummary, indent: number): React.ReactNode => <SessionRow key={item.id} item={item} options={folderOptions} indent={indent} onMove={moveSession} disabled={selectedSessionIds.size > 1} renameDisabled={selectedSessionIds.size > 1} selected={selectedSessionIds.has(item.id)} onSelect={(event) => selectSession(item.id, event)} dragging={dragging?.type === 'session' && dragging.ids.includes(item.id)} dropPosition={sessionDropTarget?.id === item.id ? sessionDropTarget.position : null} onDragStart={(event) => beginDrag('session', item.id, event)} onDragEnd={endDrag} onDragOver={(event) => dragOverSession(item.id, event)} onDrop={(event) => dropOnSession(item.id, event)} onView={() => viewSaved(item.id)} onRestore={() => restoreSession(item)} editing={editingSessionId === item.id && selectedSessionIds.size < 2} sessionName={sessionName} onSessionNameChange={setSessionName} onRenameStart={() => { if (selectedSessionIds.size < 2) startRenameSession(item); }} onRenameSave={renameSession} onRenameCancel={cancelRenameSession} onDelete={() => requestDeleteSession(item.id)}/>;
 
   return <div className="app-shell">
-    <header className="window-titlebar">
-      <div className="window-controls">
-        <button onClick={() => api?.minimizeWindow()} aria-label="Minimize window"><Minus size={15}/></button>
-        <button onClick={() => api?.toggleMaximizeWindow()} aria-label="Maximize or restore window"><Maximize2 size={13}/></button>
-        <button className="window-close" onClick={() => api?.closeWindow()} aria-label="Close to tray" title="Close to tray"><X size={16}/></button>
-      </div>
-    </header>
-    <aside className="sidebar">
-      <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setPage('workspace'); }} aria-label="Tabline home"><span className="brand-mark"><span/><span/><span/></span><span>tabline<span className="brand-dot">.</span></span></a>
-      <div className="nav-heading">WORKSPACE</div>
-      <nav>
-        <button className={`nav-item ${page === 'workspace' ? 'active' : ''}`} onClick={() => setPage('workspace')}><Activity size={18}/><span>Browser timeline</span></button>
-        <button className={`nav-item ${page === 'sessions' ? 'active' : ''}`} onClick={openSessions}><FolderClock size={18}/><span>Saved sessions</span></button>
-        <button className={`nav-item ${page === 'network' ? 'active' : ''}`} onClick={() => setPage('network')}><Globe2 size={18}/><span>Network instances</span></button>
+    <header className="window-titlebar page-heading">
+      <button className="brand" onClick={() => setPage('workspace')} aria-label="Tabline home">
+        <svg viewBox="0 0 24 20" width="24" height="20" fill="currentColor" aria-hidden="true">
+          <path d="M0 1h18v4H0zm5 7h19v4H5zm-5 7h14v4H0z"/>
+        </svg>tabline
+      </button>
+      <nav aria-label="Main">
+        <button className="nav-item" aria-current={page === 'workspace' ? 'page' : undefined} onClick={() => setPage('workspace')}><kbd>1</kbd>Workspace</button>
+        <button className="nav-item" aria-current={page === 'sessions' ? 'page' : undefined} onClick={openSessions}><kbd>2</kbd>Saved sessions</button>
+        <button className="nav-item" aria-current={page === 'network' ? 'page' : undefined} onClick={() => setPage('network')}><kbd>3</kbd>Network instances</button>
       </nav>
-      <div className="sidebar-session-heading"><span>{state.sessions.length ? 'OPEN SESSIONS' : 'CURRENT SESSION'}</span></div>
-      <div className="sidebar-sessions">{state.sessions.map((runtime) => <button key={runtime.session.id} className={`current-session ${state.activeSessionId === runtime.session.id && !remote && !archived && !demo ? 'active' : ''}`} onClick={() => openRuntimeSession(runtime.session.id)}><span className={`tiny-dot ${runtime.status === 'live' ? 'green' : 'gray'}`}/><div><strong>{runtime.session.name}</strong><span>{runtime.status === 'live' ? 'Recording' : 'Saved'} · {runtime.session.tabs.length} tabs</span></div></button>)}{!state.sessions.length && session && <button className="current-session active" onClick={() => setPage('workspace')}><span className={`tiny-dot ${demo ? 'green' : 'gray'}`}/><div><strong>{session.name}</strong><span>{demo ? 'Demo session' : 'Saved locally'} · {session.tabs.length} tabs</span></div></button>}</div>
-      <div className="sidebar-bottom">
-        <button className="nav-item help-button" onClick={() => setShowHelp(true)}><CircleHelp size={18}/><span>A little help</span><span className="help-key">?</span></button>
-      </div>
-    </aside>
+      <button className="button primary" onClick={() => setShowLaunch(true)} disabled={launching}><Plus size={15}/>New session<kbd>N</kbd></button>
+      <button className="icon-button help-button" onClick={() => setShowHelp(true)} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)"><CircleHelp size={16}/></button>
+      {api && <div className="window-controls">
+        <button onClick={() => api.minimizeWindow()} aria-label="Minimize window"><Minus size={15}/></button>
+        <button onClick={() => api.toggleMaximizeWindow()} aria-label="Maximize or restore window"><Maximize2 size={13}/></button>
+        <button className="window-close" onClick={() => api.closeWindow()} aria-label="Close to tray" title="Close to tray"><X size={16}/></button>
+      </div>}
+    </header>
+    <main>
+         {!!state.sessions.length && <div className="session-tabs" role="tablist" aria-label="Open sessions">{state.sessions.map((runtime) => { const active = state.activeSessionId === runtime.session.id && !remote && !archived && !demo; return <div className={`session-tab ${active ? 'active' : ''}`} key={runtime.session.id}><button role="tab" aria-selected={active} onClick={() => openRuntimeSession(runtime.session.id)}><span className={`tiny-dot ${runtime.status === 'live' ? 'green' : 'gray'}`}/><span>{runtime.session.name}</span><small>{runtime.session.tabs.length}</small></button>{active && runtime.status === 'idle' && <button className="session-tab-close" aria-label={`Close ${runtime.session.name}`} title="Close session tab" onClick={() => closeRuntimeSession(runtime.session.id)}><X size={13}/></button>}</div>; })}</div>}
 
-    <div className="main-shell">
-      <main>
-         {!!state.sessions.length && <div className="session-tabs" role="tablist" aria-label="Open sessions">{state.sessions.map((runtime) => { const active = state.activeSessionId === runtime.session.id && !remote && !archived && !demo; return <div className={`session-tab ${active ? 'active' : ''}`} key={runtime.session.id}><button role="tab" aria-selected={active} onClick={() => openRuntimeSession(runtime.session.id)}><span className={`tiny-dot ${runtime.status === 'live' ? 'green' : 'gray'}`}/><span>{runtime.session.name}</span><small>{runtime.session.tabs.length}</small></button>{active && runtime.status === 'idle' && <button className="session-tab-close" aria-label={`Close ${runtime.session.name}`} title="Close session tab" onClick={() => closeRuntimeSession(runtime.session.id)}><X size={13}/></button>}</div>; })}<button className="session-tab-new" aria-label="New session" onClick={() => setShowLaunch(true)}><Plus size={14}/></button></div>}
-         <section className="page-heading"><div><h1>{page === 'network' ? 'Your machines, connected.' : page === 'sessions' ? 'Pick up the thread.' : 'Your browsing, connected.'}</h1></div><CurrentContext tab={currentTab} live={isLive && timelineTime === null} time={restoreTime}/><button className="button primary" onClick={() => setShowLaunch(true)} disabled={state.status === 'launching' || state.status === 'stopping'}><Plus size={17}/>New session</button></section>
-
-        {page === 'network' ? network && api ? <NetworkPanel network={network} onImport={(peerId, sessionId) => importSession(peerId, sessionId)} onConfigure={async (config) => { await action(async () => { const next = await api.configureNetwork(config); setNetwork(next); if (!next.error) setToast('Network settings applied.'); }); }} onView={(peerId, sessionId) => { setRemote({ peerId, sessionId }); setDemo(null); setArchived(null); setSelectedId(null); setTimelineTime(null); setQuery(''); setFilter('all'); setPage('workspace'); }} onRestore={async (peerId, sessionId) => { await action(async () => { const result = await api.restorePeerSession(peerId, sessionId); setToast(`Resumed ${result.opened} tabs on the client${result.skipped + result.failed ? `; ${result.skipped + result.failed} tabs could not be restored` : ''}${result.warnings?.length ? `; ${result.warnings.join(' ')}` : ''}.`); }); }}/> : <div className="empty-state"><Globe2 size={35}/><h3>Connect your machines.</h3><p>Network connections are available in the desktop app.</p></div> : page === 'sessions' ? <section className="sessions-panel">
+        {page === 'network' ? network && api ? <NetworkPanel network={network} onImport={(peerId, sessionId) => importSession(peerId, sessionId)} onConfigure={async (config) => { await action(async () => { const next = await api.configureNetwork(config); setNetwork(next); if (!next.error) setToast('Network settings applied.'); }); }} onView={(peerId, sessionId) => { setRemote({ peerId, sessionId }); setDemo(null); setArchived(null); setSelectedId(null); setTimelineTime(null); setQuery(''); setFilter('all'); setPage('workspace'); }} onRestore={async (peerId, sessionId) => { await action(async () => { const result = await api.restorePeerSession(peerId, sessionId); setToast(`Resumed ${result.opened} tabs on the client${result.skipped + result.failed ? `; ${result.skipped + result.failed} tabs could not be restored` : ''}${result.warnings?.length ? `; ${result.warnings.join(' ')}` : ''}.`); }); }}/> : <div className="empty-state"><h3>Network instances</h3><p>Requires the desktop app.</p></div> : page === 'sessions' ? <section className="sessions-panel">
            <div className="section-heading"><h2>Saved sessions</h2><div className="section-heading-actions">{selectedSessionIds.size > 1 && <div className="session-selection-toolbar"><span>{selectedSessionIds.size} selected</span><label><span>Move to</span><select aria-label="Move selected sessions to folder" value="" onChange={(event) => moveSelectedSessions(event.target.value === '__unfiled' ? null : event.target.value || null)}><option value="">Choose folder</option><option value="__unfiled">Unfiled</option>{folderOptions.map(({ folder, depth: optionDepth }) => <option key={folder.id} value={folder.id}>{'\u00A0'.repeat(optionDepth * 2)}{folder.name}</option>)}</select></label><button className="button secondary" onClick={() => setDeletingSessionIds([...selectedSessionIds])}><Trash2 size={14}/>Delete selected</button></div>}{api && <><button className="button secondary" disabled={importing} onClick={() => importSession()}><ArrowUpFromLine size={15}/>{importing ? 'Importing…' : 'Import session'}</button><button className="button secondary" onClick={() => setPage('network')}><Globe2 size={15}/>Import from remote</button></>}<span className="section-count">{sessions.length} {sessions.length === 1 ? 'session' : 'sessions'}</span>{api && (creatingFolder ? <div className="folder-edit folder-edit-inline"><input autoFocus aria-label="Folder name" value={folderName} placeholder="Folder name" onChange={(event) => setFolderName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') createFolder(); if (event.key === 'Escape') cancelCreateFolder(); }}/><button onClick={createFolder} aria-label="Create folder"><Check size={14}/></button><button onClick={cancelCreateFolder} aria-label="Cancel"><X size={14}/></button></div> : <button className="button secondary folder-new" onClick={startCreateFolder}><FolderPlus size={15}/>New folder</button>)}</div></div>
           {folders.length || sessions.length ? <div className={`sessions-groups ${dropTarget === 'root' ? 'drop-root' : ''}`} onDragOver={(event) => { if (dragging) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget('root'); } }} onDrop={(event) => { event.preventDefault(); dropOnRoot(); }}>
             {rootFolders.map((folder) => renderFolder(folder, 0))}
             {unfiledItems.length > 0 && <div className={`folder-section unfiled ${dropTarget === 'unfiled' ? 'drop-target' : ''}`} onDragOver={(event) => { event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move'; setDropTarget('unfiled'); }} onDrop={(event) => { event.preventDefault(); event.stopPropagation(); dropOnRoot(); }}><div className="folder-header"><button className="folder-toggle" onClick={() => toggleFolder('unfiled')} aria-expanded={!collapsedFolders.has('unfiled')}>{collapsedFolders.has('unfiled') ? <ChevronRight size={14}/> : <ChevronDown size={14}/>}<FolderOpen size={15}/><strong>Unfiled</strong><span className="folder-count">{unfiledItems.length}</span></button></div>{!collapsedFolders.has('unfiled') && unfiledItems.map((item) => renderSession(item, 18))}<div className="folder-separator" style={{ marginLeft: 18 }}/></div>}
-          </div> : <div className="empty-state"><FolderClock size={35}/><h3>A fresh start.</h3><p>Your browsing sessions are saved automatically as you explore.<br/>Launch a browser to start your first one.</p><button className="button primary" onClick={() => setShowLaunch(true)}><Plus size={16}/>Start a session</button></div>}
+          </div> : <div className="empty-state"><h3>No saved sessions</h3><p>{api ? 'Sessions are saved automatically when tracking ends.' : 'Session storage requires the desktop app.'}</p></div>}
         </section> : <>
           {remote && <div className="network-view-banner"><Globe2 size={16}/><strong>{remotePeer?.data?.name || 'Remote instance'}</strong><span>{remotePeer?.connected ? 'Timeline updates automatically · browser runs on that machine' : 'Disconnected · showing the last received timeline'}</span><button className="text-button" onClick={() => setPage('network')}>Network instances <ArrowRight size={13}/></button></div>}
           {!remote && (session?.mirror || session?.twoWayMirror) && <div className="network-view-banner"><Globe2 size={16}/><strong>Two-way mirror</strong><span>{state.error || (isLive ? 'Windows, tabs, navigation, and desktop numbers sync in both directions' : 'Mirror ended · session saved')}</span><button className="text-button" onClick={() => setPage('network')}>Network instances <ArrowRight size={13}/></button></div>}
-          <div className="stats-grid">
-            <Stat icon={<Layers3 size={18}/>} label="Total tabs" value={session?.tabs.length || 0} detail="a trail of curiosity" color="purple"/>
-            <Stat icon={<Monitor size={18}/>} label="Open right now" value={openTabs} detail={<><span className={`tiny-dot ${openTabs ? 'green' : 'gray'}`}/>{openTabs ? 'still exploring' : 'ready when you are'}</>} color="green"/>
-            <Stat icon={<GitBranch size={18}/>} label="Tab connections" value={connections} detail="one thing led to another" color="orange"/>
-            <Stat icon={<Clock3 size={18}/>} label="Session time" value={session ? duration(sessionNow - session.startedAt) : '0m 00s'} detail={session ? `started at ${clock(session.startedAt)}` : 'make time for discovery'} color="blue"/>
-          </div>
-
-          <section className="timeline-panel">
-             <div className="session-bar"><div className="session-title"><span className={`session-symbol ${demo ? 'demo' : ''}`}>{demo ? <Sparkles size={17}/> : <Radio size={17}/>}</span><h2>{session?.name || 'Your next discovery starts here'}</h2>{demo ? <span className="badge demo-badge">DEMO</span> : remote ? <span className="badge">{remotePeer?.connected ? remoteRuntime?.status === 'live' ? 'REMOTE LIVE' : 'REMOTE' : 'OFFLINE'}</span> : isLive ? <span className="badge live-badge"><span className="tiny-dot green"/>LIVE</span> : session ? <span className="badge">SAVED</span> : null}</div><div className="session-actions">{session && <><span className="session-date">{date(session.startedAt)}</span><button className="icon-button" onClick={exportSession} aria-label="Export session" title="Export session as JSON"><ArrowDownToLine size={17}/></button></>}{canRestore && <button className="button small restore-session-inline" onClick={() => restoreSessionById(session.id)} title={`Restore tabs open at ${clock(restoreTime)}`}><RefreshCw size={13}/>Restore from here</button>}{isLive && <button className="button small stop-button" onClick={() => setShowStop(true)}><Square size={11} fill="currentColor"/>End session</button>}{(remote || demo || archived) && api && <button className="icon-button" title="Return to current session" aria-label="Return to current session" onClick={() => { setRemote(null); setDemo(null); setArchived(null); setSelectedId(null); }}><X size={17}/></button>}</div></div>
-            <div className="timeline-toolbar"><div className="view-switch"><button className={view === 'timeline' ? 'selected' : ''} onClick={() => setView('timeline')}><Activity size={15}/>Timeline</button><button className={view === 'list' ? 'selected' : ''} onClick={() => setView('list')}><LayoutList size={15}/>Tab list</button></div><div className="toolbar-filters"><label className="search-field"><Search size={15}/><input ref={searchRef} aria-label="Search tabs" placeholder="Find a tab..." value={query} onChange={(event) => setQuery(event.target.value)}/>{query ? <button aria-label="Clear search" onClick={() => setQuery('')}><X size={12}/></button> : <kbd>⌘ K</kbd>}</label><div className="select-wrap"><select aria-label="Filter tabs" value={filter} onChange={(event) => setFilter(event.target.value)}><option value="all">All tabs</option><option value="open">Open tabs</option><option value="closed">Closed tabs</option><option value="linked">Connected tabs</option></select><ChevronDown size={13}/></div></div></div>
-            <div className={`timeline-content ${selected ? 'has-detail' : ''}`}>
-              <div className="timeline-main">
-                  {remote && (!session || !session.tabs.length) ? <div className="empty-state"><Globe2 size={30}/><h3>No remote tabs to display.</h3><p>This timeline may have been closed on the other machine.</p><button className="button secondary" onClick={() => setPage('network')}>Network instances</button></div> : !session || !session.tabs.length ? <div className="empty-state launch-empty"><div className="empty-illustration"><span/><span/><span/><GitBranch size={30}/></div><span className="eyebrow">FOLLOW YOUR CURIOSITY</span><h3>Big ideas start with a new tab.</h3><p>Launch Helium or Chrome and watch your browsing<br/>journey come together, one connection at a time.</p><button className="button primary" onClick={() => setShowLaunch(true)}><Plus size={16}/>Launch a browser</button><button className="text-button" onClick={exploreDemo}>Or take a look around with a demo <ArrowRight size={14}/></button></div> : !filtered.length ? <div className="empty-state"><Search size={30}/><h3>No tabs on this trail.</h3><p>Try a different search or show all tabs.</p><button className="button secondary" onClick={() => { setQuery(''); setFilter('all'); }}>Clear filters</button></div> : view === 'timeline' ? <Timeline tabs={filtered} allTabs={session.tabs} session={session} now={sessionNow} time={restoreTime} onTimeChange={setTimelineTime} selectedId={selectedId} onSelect={setSelectedId} onFocus={focusTab} thumbnails={showThumbnails} connections={showConnections} zoom={zoom} verticalZoom={verticalZoom} activeTabIds={activeTabIds} focusedWindowId={activity?.focusedWindowId ?? null}/> : <TabList tabs={tabsAtTimelineTime} now={restoreTime} selectedId={selectedId} currentTabId={currentTab?.id || null} activeTabIds={activeTabIds} focusedWindowId={activity?.focusedWindowId ?? null} onSelect={setSelectedId} onFocus={focusTab}/>}
-                <div className="timeline-footer"><div className="legend"><span><i className="legend-line open"/>Open tab</span><span><i className="legend-line closed"/>Closed tab</span><button className={!showConnections ? 'muted' : ''} onClick={() => setShowConnections(!showConnections)} title="Toggle opener connections"><GitBranch size={13}/>Opened from</button></div><div className="zoom-controls"><button className={!showThumbnails ? 'muted' : ''} onClick={() => setShowThumbnails(!showThumbnails)} title="Toggle thumbnails" aria-label="Toggle thumbnails" aria-pressed={showThumbnails}><Image size={15}/></button>{view === 'timeline' && <><span className="control-divider"/><TimelineZoomControl axis="horizontal" zoom={zoom} min={0.25} max={4} onChange={setZoom}/><span className="control-divider"/><TimelineZoomControl axis="vertical" zoom={verticalZoom} min={0.5} max={2} onChange={setVerticalZoom}/><button onClick={() => { setZoom(1); setVerticalZoom(1); }} aria-label="Reset timeline zoom" title="Reset both axes to 100%"><Maximize2 size={13}/></button></>}</div></div>
+          {idle ? <section className="launch-empty">
+            <div className="start-menu">
+              <div>
+                <h2>Session commands</h2>
+                <button onClick={() => setShowLaunch(true)} disabled={launching}><Plus/>New session<kbd>N</kbd></button>
+                <button onClick={openSessions}><FolderClock/>Saved sessions<kbd>2</kbd></button>
+                <button onClick={() => setPage('network')}><Globe2/>Network instances<kbd>3</kbd></button>
+                <button onClick={exploreDemo}><Activity/>Open demo<kbd>D</kbd></button>
               </div>
-              {selected && session && <TabDetail tab={selected} session={session} now={sessionNow} onClose={() => setSelectedId(null)} onSelect={setSelectedId} isLive={isLive} onFocus={() => action(() => api!.focusTab(selected.id))} onCapture={() => action(async () => { const image = await api!.capture(selected.id); if (!image) throw new Error('This tab is no longer available for capture.'); }, 'Thumbnail refreshed.')} onFreeze={() => action(async () => { const result = await api!.freezeTab(selected.id); if (!result.shortUrl) throw new Error('This tab could not be frozen.'); }, 'Tab frozen into a local snapshot.')} onUnfreeze={() => action(async () => { const result = await api!.unfreezeTab(selected.id); if (!result.originalUrl) throw new Error('This tab could not be returned.'); }, 'Returned to the original page.')} onCloseTab={() => action(() => api!.closeTab(selected.id), 'Tab closed. Its place in your timeline is saved.')}/>}
+              <div>
+                <h2>Recent sessions</h2>
+                {sessions.length ? [...sessions].sort((a, b) => b.startedAt - a.startedAt).slice(0, 5).map((item) =>
+                  <button key={item.id} onClick={() => viewSaved(item.id)}><span>{item.name}</span><small>{date(item.startedAt)}</small></button>
+                ) : <p>No saved sessions</p>}
+              </div>
             </div>
-            <div className="connection-bar"><div><span className={`tiny-dot ${isLive ? 'green' : demo ? 'orange' : 'gray'}`}/>{remote ? <><strong>{remotePeer?.connected ? 'Connected to' : 'Disconnected from'} {remotePeer?.data?.name || 'remote instance'}</strong><span>·</span><span>Saved data stays on that machine.</span></> : demo ? <><strong>You’re exploring a demo</strong><span>·</span><span>Launch a browser to make this timeline yours.</span></> : isLive ? <><strong>Connected to {session?.browser === 'helium' ? 'Helium' : 'Chrome'}</strong><span>·</span><span>127.0.0.1:{state.debugPort}</span></> : <><strong>{archived || session?.endedAt ? 'Session saved locally' : 'Ready to connect'}</strong><span>·</span><span>{archived || session?.endedAt ? 'Your trail is right where you left it.' : 'Helium or Chrome. Your choice.'}</span></>}</div>{demo ? <button onClick={() => setShowLaunch(true)}>Connect your browser <ArrowRight size={13}/></button> : <span className="connection-note"><ShieldCheck size={13}/>{remote ? 'Network timeline' : isLive ? 'Recording locally' : 'Only on your device'}</span>}</div>
-          </section>
+          </section> : <section className="timeline-panel">
+            <div className="session-bar">
+              <div className="session-title">
+                <span className={`badge ${isLive ? 'live-badge' : demo ? 'demo-badge' : ''}`}>
+                  {demo ? 'DEMO' : remote ? remotePeer?.connected ? remoteRuntime?.status === 'live' ? 'REMOTE LIVE' : 'REMOTE' : 'OFFLINE' : isLive ? 'LIVE' : 'SAVED'}
+                </span>
+                <h2 title={session?.name}>{session?.name || 'Remote session'}</h2>
+              </div>
+              {session && <>
+                <span className="session-date">{date(session.startedAt)} · {clock(session.startedAt)}</span>
+                <span className="elapsed"><Clock3 size={13}/>{duration(sessionNow - session.startedAt)}</span>
+                <div className="session-actions">
+                  <button className="button secondary" onClick={exportSession} aria-label="Export session" title="Export session as JSON"><ArrowDownToLine size={14}/>Export</button>
+                  {canRestore && <button className="button restore-session-inline" onClick={() => restoreSessionById(session.id)} title={`Restore tabs open at ${clock(restoreTime)}`}><RefreshCw size={13}/>Restore from here</button>}
+                  {isLive && <button className="button stop-button" onClick={() => setShowStop(true)}><Square size={10} fill="currentColor"/>End session</button>}
+                </div>
+              </>}
+              {(remote || demo || archived) && api && <button className="icon-button" title="Return to current session" aria-label="Return to current session" onClick={() => { setRemote(null); setDemo(null); setArchived(null); setSelectedId(null); setQuery(''); setFilter('all'); }}><X size={16}/></button>}
+            </div>
+            <div className="timeline-toolbar">
+              <div className="view-switch">
+                <button aria-pressed={view === 'timeline'} onClick={() => setView('timeline')} title="Timeline (T)"><Activity size={15}/>Timeline</button>
+                <button aria-pressed={view === 'list'} onClick={() => setView('list')} title="Tab list (L)"><LayoutList size={15}/>Tab list</button>
+              </div>
+              <div className="filters" role="group" aria-label="Filter tabs">
+                {filters.map(({ id, label, tabs }) => <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span>{tabs.length}</span></button>)}
+              </div>
+              <label className="search-field"><Search size={14}/><input ref={searchRef} aria-label="Search tabs" placeholder="Search title or URL" value={query} onChange={(event) => setQuery(event.target.value)}/>{query ? <button aria-label="Clear search" onClick={() => setQuery('')}><X size={13}/></button> : <kbd>/</kbd>}</label>
+            </div>
+            <div className={`timeline-content ${selected ? 'has-detail' : ''}`}>
+              <div className="timeline-main" ref={tabRows}>
+                {!session || !session.tabs.length ? <div className="empty-state"><h3>{remote ? 'No remote tabs' : 'No tabs recorded'}</h3>{remote && <button className="button secondary" onClick={() => setPage('network')}>Network instances</button>}</div>
+                  : !filtered.length ? <div className="empty-state"><h3>{!visibleTabs.length ? 'No tabs open at this time' : 'No matching tabs'}</h3><button className="button secondary" onClick={() => { setQuery(''); setFilter('all'); if (!visibleTabs.length) setTimelineTime(null); }}>{!visibleTabs.length ? 'Show all times' : 'Clear filters'}</button></div>
+                  : view === 'timeline' ? <Timeline tabs={filtered} allTabs={session.tabs} session={session} now={sessionNow} time={restoreTime} onTimeChange={setTimelineTime} selectedId={selectedId} onSelect={setSelectedId} onFocus={focusTab} thumbnails={showThumbnails} connections={showConnections} zoom={zoom} verticalZoom={verticalZoom} activeTabIds={activeTabIds} focusedWindowId={activity?.focusedWindowId ?? null}/> : <TabList tabs={filtered} now={restoreTime} atMarker={atMarker} selectedId={selectedId} currentTabId={currentTab?.id || null} activeTabIds={activeTabIds} focusedWindowId={activity?.focusedWindowId ?? null} onSelect={setSelectedId} onFocus={focusTab}/>}
+                <div className="timeline-footer">
+                  {view === 'timeline' ? <>
+                    <div className="legend">
+                      <span><i className="legend-line"/>Open</span><span><i className="legend-line closed"/>Closed</span>
+                      <button aria-pressed={showConnections} onClick={() => setShowConnections(!showConnections)} title="Toggle opener connections"><GitBranch size={14}/>Links</button>
+                      <button aria-pressed={showThumbnails} onClick={() => setShowThumbnails(!showThumbnails)} title="Toggle thumbnails" aria-label="Toggle thumbnails"><Image size={15}/></button>
+                    </div>
+                    <div className="zoom-controls">
+                      <TimelineZoomControl axis="horizontal" zoom={zoom} min={0.25} max={4} onChange={setZoom}/>
+                      <TimelineZoomControl axis="vertical" zoom={verticalZoom} min={0.5} max={2} onChange={setVerticalZoom}/>
+                      <button onClick={() => { setZoom(1); setVerticalZoom(1); }} aria-label="Reset timeline zoom" title="Reset both axes to 100%"><Maximize2 size={13}/></button>
+                    </div>
+                  </> : <span>{filtered.length} of {visibleTabs.length} tabs · {timelineTime === null ? 'All times' : `Open at ${clockWithSeconds(restoreTime)}`}</span>}
+                </div>
+              </div>
+              {selected && session && <TabDetail tab={selected} session={session} now={sessionNow} onClose={() => setSelectedId(null)} onSelect={setSelectedId} isLive={isLive} onFocus={() => action(() => api!.focusTab(selected.id))} onCapture={() => action(async () => { const image = await api!.capture(selected.id); if (!image) throw new Error('This tab is no longer available for capture.'); }, 'Thumbnail refreshed.')} onFreeze={() => action(async () => { const result = await api!.freezeTab(selected.id); if (!result.shortUrl) throw new Error('This tab could not be frozen.'); }, 'Tab frozen into a local snapshot.')} onUnfreeze={() => action(async () => { const result = await api!.unfreezeTab(selected.id); if (!result.originalUrl) throw new Error('This tab could not be returned.'); }, 'Returned to the original page.')} onCloseTab={() => action(() => api!.closeTab(selected.id), 'Tab closed.')}/>}
+            </div>
+          </section>}
         </>}
-      </main>
-    </div>
+    </main>
+    <footer className="status-bar">
+      <span className="status-mode"><span className={`tiny-dot ${isLive ? 'green' : ''}`}/>{remote ? remotePeer?.data?.name || 'Remote' : demo ? 'Demo' : isLive ? `${session?.browser === 'helium' ? 'Helium' : 'Chrome'}${state.debugPort ? ' · 127.0.0.1:' + state.debugPort : ''}` : session ? 'Saved locally' : 'Local'}</span>
+      {page === 'workspace' && session && <>
+        {timelineTime !== null && <button className="reset-time" onClick={() => setTimelineTime(null)}>{clockWithSeconds(restoreTime)} × Reset time</button>}
+        <span className="current-context" title={currentTab ? `${currentTab.desktopId} · Window ${currentTab.windowId} · ${currentTab.url}` : undefined}>
+          {currentTab ? `W${currentTab.windowId || '?'} · ${tabTitleAt(currentTab, restoreTime)}` : 'No focused tab'}
+        </span>
+        <span className="key-hint"><kbd>↑↓</kbd> Select</span>
+        <span className="key-hint"><kbd>T</kbd><kbd>L</kbd> View</span>
+        <span className="key-hint"><kbd>Esc</kbd> Dismiss</span>
+      </>}
+      <button className="shortcuts" onClick={() => setShowHelp(true)}><kbd>?</kbd> Shortcuts</button>
+    </footer>
     {showLaunch && <LaunchDialog
       network={network}
       onClose={() => setShowLaunch(false)}
@@ -473,15 +595,24 @@ export default function App() {
       onAttach={async (options) => { if (!api) return; setState(await api.attach(options)); setRemote(null); setDemo(null); setArchived(null); setSelectedId(null); setPage('workspace'); setQuery(''); setFilter('all'); setShowLaunch(false); }}
       onLaunch={async (options) => { if (!api) return; setState(await api.launch(options)); setRemote(null); setDemo(null); setArchived(null); setSelectedId(null); setPage('workspace'); setQuery(''); setFilter('all'); setShowLaunch(false); }}
     />}
-    {showHelp && <Modal title="A map for your wandering mind." subtitle="A few small things to help you find your way." onClose={() => setShowHelp(false)}><div className="help-list"><div><Radio/><section><h3>Launch. Browse. See the story.</h3><p>Start a Helium or Chrome session. Tabline launches a separate browser profile with a local debug connection and tracks tabs as you browse.</p></section></div><div><GitBranch/><section><h3>One tab leads to another.</h3><p>Each row is a tab’s lifetime. Solid arrows show browser-reported parents. Dashed arrows infer a parent from the previously focused tab and may be inaccurate.</p></section></div><div><Image/><section><h3>A little picture of where you’ve been.</h3><p>Thumbnails update after navigation and about every 20 seconds. Select a tab for its preview, navigation history, and browser controls. Some browser-internal pages may not allow screenshots.</p></section></div><div><ShieldCheck/><section><h3>Just on your device.</h3><p>Sessions, URLs, and thumbnails are saved locally in Tabline’s app data. Export a session as JSON to keep a portable copy. Ending a session closes its dedicated browser window.</p></section></div></div><button className="button primary full-width" onClick={() => setShowHelp(false)}>Got it, let’s explore <ArrowRight size={16}/></button></Modal>}
-    {showStop && <Modal title="Call it a session?" subtitle="Your trail will be right here when you need it." onClose={() => setShowStop(false)}><p className="modal-description">{session?.connectionMode === 'attached' ? 'This disconnects tracking and saves your timeline. Your browser and tabs stay open.' : 'This closes the browser launched by Tabline and saves your timeline, thumbnails, and connections on this device.'}</p><div className="modal-actions"><button className="button secondary" onClick={() => setShowStop(false)}>Keep exploring</button><button className="button primary" onClick={() => action(async () => { await api!.stop(); setShowStop(false); }, 'Session saved. A good place to pick up later.')}><Check size={16}/>{session?.connectionMode === 'attached' ? 'Disconnect & save' : 'End & save session'}</button></div></Modal>}
-    {deletingSessionIds && <Modal title={deletingSessionIds.length === 1 ? 'Delete this session?' : `Delete ${deletingSessionIds.length} sessions?`} subtitle="This can’t be undone." onClose={() => setDeletingSessionIds(null)}><p className="modal-description">{deletingSessionIds.length === 1 ? `“${sessions.find((item) => item.id === deletingSessionIds[0])?.name || 'This session'}” and its saved tabs, thumbnails, and connections will be removed from this device.` : `${deletingSessionIds.length} saved sessions and their tabs, thumbnails, and connections will be removed from this device.`}</p><div className="modal-actions"><button className="button secondary" onClick={() => setDeletingSessionIds(null)}>Keep it</button><button className="button primary" onClick={deleteSessions}><Trash2 size={16}/>{deletingSessionIds.length === 1 ? 'Delete session' : 'Delete sessions'}</button></div></Modal>}
+    {showHelp && <Modal title="Keyboard shortcuts" onClose={() => setShowHelp(false)}>
+      <dl className="help-list">
+        <dt>Workspace / Saved sessions / Network</dt><dd>1 / 2 / 3</dd>
+        <dt>New session / demo from idle screen</dt><dd>N / D</dd>
+        <dt>Timeline / Tab list</dt><dd>T / L</dd>
+        <dt>Search tabs</dt><dd>/ or Ctrl+K</dd>
+        <dt>Select first search result / focus live tab</dt><dd>Enter</dd>
+        <dt>Previous / next visible tab</dt><dd>↑ / ↓ or K / J</dd>
+        <dt>Move focused time marker</dt><dd>← / →</dd>
+        <dt>Dismiss search, details or dialog</dt><dd>Esc</dd>
+        <dt>Keyboard shortcuts</dt><dd>?</dd>
+      </dl>
+      <p className="modal-description">Select a row to inspect a tab. Double-click an open tab to focus it in a live browser. Dashed arrows indicate inferred links.</p>
+    </Modal>}
+    {showStop && <Modal title="End session?" onClose={() => setShowStop(false)}><p className="modal-description">{session?.connectionMode === 'attached' ? 'This disconnects tracking and saves your timeline. Your browser and tabs stay open.' : 'This closes the browser launched by Tabline and saves your timeline, thumbnails, and connections on this device.'}</p><div className="modal-actions"><button className="button secondary" onClick={() => setShowStop(false)}>Cancel</button><button className="button primary" onClick={() => action(async () => { await api!.stop(); setShowStop(false); }, 'Session saved.')}><Check size={16}/>{session?.connectionMode === 'attached' ? 'Disconnect & save' : 'End & save session'}</button></div></Modal>}
+    {deletingSessionIds && <Modal title={deletingSessionIds.length === 1 ? 'Delete this session?' : `Delete ${deletingSessionIds.length} sessions?`} subtitle="This can’t be undone." onClose={() => setDeletingSessionIds(null)}><p className="modal-description">{deletingSessionIds.length === 1 ? `“${sessions.find((item) => item.id === deletingSessionIds[0])?.name || 'This session'}” and its saved tabs, thumbnails, and connections will be removed from this device.` : `${deletingSessionIds.length} saved sessions and their tabs, thumbnails, and connections will be removed from this device.`}</p><div className="modal-actions"><button className="button secondary" onClick={() => setDeletingSessionIds(null)}>Cancel</button><button className="button primary" onClick={deleteSessions}><Trash2 size={16}/>{deletingSessionIds.length === 1 ? 'Delete session' : 'Delete sessions'}</button></div></Modal>}
     {toast && <div className="toast" role="status"><span>{toast}</span><button aria-label="Dismiss notification" onClick={() => setToast(null)}><X size={16}/></button></div>}
   </div>;
-}
-
-function Stat({ icon, label, value, detail, color }: { icon: React.ReactNode; label: string; value: string | number; detail: React.ReactNode; color: string }) {
-  return <div className="stat-card"><div className="stat-top"><span>{label}</span><span className={`stat-icon ${color}`}>{icon}</span></div><div className="stat-value">{value}<span className="stat-detail">{detail}</span></div></div>;
 }
 
 type WindowTabGroup = { key: string; window: string; tabs: BrowserTab[] };
@@ -513,16 +644,10 @@ function locationLabel(value: string, unavailable: string) {
 }
 
 function desktopLabel(value: string) {
-  return value === 'unknown' ? 'Virtual desktop unavailable' : `Virtual desktop ${value.length > 14 ? `${value.slice(0, 8)}...` : value}`;
+  return value === 'unknown' ? 'Desktop unknown' : `Desktop ${value.length > 14 ? `${value.slice(0, 8)}...` : value}`;
 }
 
-function CurrentContext({ tab, live, time }: { tab: BrowserTab | null; live: boolean; time: number }) {
-  const desktop = tab?.desktopId && tab.desktopId !== 'unknown' ? tab.desktopId : null;
-  const desktopLabel = desktop ? (desktop.length > 14 ? `${desktop.slice(0, 8)}...` : desktop) : 'Unavailable';
-  return <div className={`current-context ${tab ? '' : 'empty'}`} title={desktop || undefined}><span className="context-icon"><Monitor size={16}/></span><div className="context-copy"><span className="context-label"><span className={`tiny-dot ${live && tab ? 'green' : 'gray'}`}/>{live ? 'CURRENT BROWSER' : `AT ${clock(time)}`}</span><strong>{tab?.title || 'No active tab'}</strong><small>{tab ? domain(tab.originalUrl || tab.url) : 'No browser window focused at this time'}</small></div><div className="context-state"><span>Desktop {desktopLabel}</span><span>{tab?.windowId ? `Window ${tab.windowId}` : 'No window'}</span></div></div>;
-}
-
-function TabList({ tabs, now, selectedId, currentTabId, activeTabIds, focusedWindowId, onSelect, onFocus }: { tabs: BrowserTab[]; now: number; selectedId: string | null; currentTabId: string | null; activeTabIds: Set<string>; focusedWindowId: string | null; onSelect: (id: string) => void; onFocus: (id: string) => void }) {
+function TabList({ tabs, now, atMarker, selectedId, currentTabId, activeTabIds, focusedWindowId, onSelect, onFocus }: { tabs: BrowserTab[]; now: number; atMarker: boolean; selectedId: string | null; currentTabId: string | null; activeTabIds: Set<string>; focusedWindowId: string | null; onSelect: (id: string) => void; onFocus: (id: string) => void }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggle = (key: string) => setCollapsed((prev) => {
     const next = new Set(prev);
@@ -530,11 +655,54 @@ function TabList({ tabs, now, selectedId, currentTabId, activeTabIds, focusedWin
     return next;
   });
   const groups = groupTabsByDesktop(tabs);
-  return <div className="tab-list"><div className="tab-list-heading"><span>PAGE</span><span>OPENED</span><span>DURATION</span><span>STATUS</span></div>{groups.map((desktopGroup) => { const desktopCollapsed = collapsed.has(desktopGroup.key); const current = desktopGroup.tabs.some((tab) => focusedWindowId !== null && tab.windowId === focusedWindowId); return <Fragment key={desktopGroup.key}><button type="button" className={`tab-list-separator desktop-separator ${current ? 'current' : ''} ${desktopCollapsed ? 'collapsed' : ''}`} title={desktopGroup.desktop === 'unknown' ? undefined : desktopGroup.desktop} onClick={() => toggle(desktopGroup.key)} aria-expanded={!desktopCollapsed}><span className="group-mark"><Monitor size={12}/></span><strong>{desktopLabel(desktopGroup.desktop)}</strong><span className="group-count">{desktopGroup.tabs.length} {desktopGroup.tabs.length === 1 ? 'tab' : 'tabs'}</span>{current && <span className="current-group-label">FOCUSED</span>}<span className="separator-chevron">{desktopCollapsed ? <ChevronRight size={12}/> : <ChevronDown size={12}/>}</span></button>{!desktopCollapsed && desktopGroup.windows.map((windowGroup) => { const windowCollapsed = collapsed.has(windowGroup.key); const focused = windowGroup.tabs.some((tab) => focusedWindowId !== null && tab.windowId === focusedWindowId); return <Fragment key={windowGroup.key}><button type="button" className={`tab-list-separator window-separator ${focused ? 'current' : ''} ${windowCollapsed ? 'collapsed' : ''}`} onClick={() => toggle(windowGroup.key)} aria-expanded={!windowCollapsed}><span className="group-mark"><Monitor size={11}/></span><span>Window {locationLabel(windowGroup.window, 'unknown')}</span><span className="group-count">{windowGroup.tabs.length} {windowGroup.tabs.length === 1 ? 'tab' : 'tabs'}</span>{focused && <span className="current-group-label">FOCUSED</span>}<span className="separator-chevron">{windowCollapsed ? <ChevronRight size={12}/> : <ChevronDown size={12}/>}</span></button>{!windowCollapsed && windowGroup.tabs.map((tab) => <button key={tab.id} className={`tab-list-row ${tab.id === selectedId ? 'selected' : ''} ${tab.id === currentTabId ? 'current' : ''} ${activeTabIds.has(tab.id) ? 'active-tab' : ''}`} onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}><div className="tab-list-title"><SiteIcon tab={tab}/><div><strong>{tab.title}</strong><span>{domain(tab.originalUrl || tab.url)}</span></div></div><span>{clock(tab.openedAt)}</span><span>{duration((tab.closedAt || now) - tab.openedAt)}</span><span className={`status-label ${tab.closedAt ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{activeTabIds.has(tab.id) ? tab.id === currentTabId ? 'Focused' : 'Active' : tab.closedAt ? 'Closed' : tab.frozen ? 'Frozen' : 'Open'}</span></button>)}</Fragment>; })}</Fragment>; })}</div>;
+  function renderRow(tab: BrowserTab) {
+    const closed = !atMarker && !!tab.closedAt;
+    const status = closed ? 'Closed' : tab.frozen ? 'Frozen' : activeTabIds.has(tab.id)
+      ? tab.id === currentTabId ? 'Focused' : 'Active'
+      : 'Open';
+    return <button key={tab.id} data-tab-id={tab.id} aria-pressed={tab.id === selectedId}
+      className={`tab-list-row ${tab.id === selectedId ? 'selected' : ''}`}
+      title={tab.title} onClick={() => onSelect(tab.id)} onDoubleClick={() => onFocus(tab.id)}>
+      <div className="tab-list-title">
+        <SiteIcon tab={tab}/>
+        <div><strong>{tab.title}</strong><span>{domain(tab.originalUrl || tab.url)}</span></div>
+      </div>
+      <span>{clock(tab.openedAt)}</span>
+      <span>{duration(Math.min(tab.closedAt || now, now) - tab.openedAt)}</span>
+      <span className={`status-label ${closed ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{status}</span>
+    </button>;
+  }
+
+  function heading(group: DesktopTabGroup | WindowTabGroup) {
+    const desktop = 'desktop' in group;
+    const focused = focusedWindowId !== null && group.tabs.some((tab) => tab.windowId === focusedWindowId);
+    const expanded = !collapsed.has(group.key);
+    return <button type="button" className={`tab-list-separator ${desktop ? 'desktop-separator' : 'window-separator'}`}
+      title={desktop && group.desktop !== 'unknown' ? group.desktop : undefined}
+      onClick={() => toggle(group.key)} aria-expanded={expanded}>
+      <span className="group-mark"><Monitor size={12}/></span>
+      {desktop ? <strong>{desktopLabel(group.desktop)}</strong> : <span>Window {locationLabel(group.window, 'unknown')}</span>}
+      <span className="group-count">{group.tabs.length} {group.tabs.length === 1 ? 'tab' : 'tabs'}</span>
+      {focused && <span className="current-group-label">FOCUSED</span>}
+      <span className="separator-chevron">{expanded ? <ChevronDown size={12}/> : <ChevronRight size={12}/>}</span>
+    </button>;
+  }
+
+  return <div className="tab-list">
+    <div className="tab-list-heading"><span>Page</span><span>Opened</span><span>Duration</span><span>Status</span></div>
+    {groups.map((desktop) => <Fragment key={desktop.key}>
+      {heading(desktop)}
+      {!collapsed.has(desktop.key) && desktop.windows.map((window) => <Fragment key={window.key}>
+        {heading(window)}
+        {!collapsed.has(window.key) && window.tabs.map(renderRow)}
+      </Fragment>)}
+    </Fragment>)}
+  </div>;
 }
 
 function SessionRow({ item, options, onMove, onView, onRestore, disabled, renameDisabled, indent, selected, onSelect, dragging, dropPosition, onDragStart, onDragEnd, onDragOver, onDrop, editing, sessionName, onSessionNameChange, onRenameStart, onRenameSave, onRenameCancel, onDelete }: { item: SessionSummary; options: { folder: Folder; depth: number }[]; onMove: (sessionId: string, folderId: string | null) => void; onView: () => void; onRestore: () => void; disabled: boolean; renameDisabled: boolean; indent: number; selected: boolean; onSelect: (event: React.MouseEvent<HTMLButtonElement>) => void; dragging: boolean; dropPosition: 'before' | 'after' | null; onDragStart: (event: React.DragEvent) => void; onDragEnd: () => void; onDragOver: (event: React.DragEvent) => void; onDrop: (event: React.DragEvent) => void; editing: boolean; sessionName: string; onSessionNameChange: (value: string) => void; onRenameStart: () => void; onRenameSave: () => void; onRenameCancel: () => void; onDelete: () => void }) {
-  return <div className={`saved-session ${selected ? 'selected' : ''} ${dragging ? 'dragging' : ''} ${dropPosition ? `drop-${dropPosition}` : ''} ${editing ? 'editing' : ''}`} style={{ paddingLeft: indent }} onDragOver={onDragOver} onDrop={onDrop}>{editing ? <div className="session-rename"><input autoFocus aria-label="Rename session" value={sessionName} onChange={(event) => onSessionNameChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onRenameSave(); if (event.key === 'Escape') onRenameCancel(); }}/><button onClick={onRenameSave} aria-label="Save session name"><Check size={14}/></button><button onClick={onRenameCancel} aria-label="Cancel"><X size={14}/></button></div> : <><button className="saved-session-view" draggable onClick={onSelect} onDoubleClick={onView} onDragStart={onDragStart} onDragEnd={onDragEnd} title="Click to select, double-click to open"><span className="saved-session-icon"><FolderClock size={22}/></span><div><strong>{item.name}</strong><span>{date(item.startedAt)} · {clock(item.startedAt)} · {item.browser === 'helium' ? 'Helium' : 'Chrome'}</span></div><span>{item.tabCount} tabs</span><ArrowRight size={18}/></button><label className="saved-session-folder" title="Move to folder"><FolderOpen size={13}/><span className="select-wrap"><select aria-label={`Move ${item.name} to folder`} value={item.folderId || ''} onChange={(event) => onMove(item.id, event.target.value || null)}><option value="">Unfiled</option>{options.map(({ folder, depth: optionDepth }) => <option key={folder.id} value={folder.id}>{'\u00A0'.repeat(optionDepth * 2)}{folder.name}</option>)}</select><ChevronDown size={13}/></span></label><div className="saved-session-actions"><button disabled={renameDisabled} onClick={onRenameStart} aria-label={`Rename ${item.name}`} title="Rename session"><Pencil size={13}/></button><button onClick={onDelete} aria-label={`Delete ${item.name}`} title="Delete session"><Trash2 size={13}/></button></div><button className="button secondary restore-session" disabled={disabled} onClick={onRestore}><RefreshCw size={14}/>Restore</button></>}</div>;
+  return <div className={`saved-session ${selected ? 'selected' : ''} ${dragging ? 'dragging' : ''} ${dropPosition ? `drop-${dropPosition}` : ''} ${editing ? 'editing' : ''}`} style={{ paddingLeft: indent }} onDragOver={onDragOver} onDrop={onDrop}>{editing ? <div className="session-rename"><input autoFocus aria-label="Rename session" value={sessionName} onChange={(event) => onSessionNameChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') onRenameSave(); if (event.key === 'Escape') onRenameCancel(); }}/><button onClick={onRenameSave} aria-label="Save session name"><Check size={14}/></button><button onClick={onRenameCancel} aria-label="Cancel"><X size={14}/></button></div> : <><button className="saved-session-view" draggable onClick={onSelect} onDoubleClick={onView}
+      onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onView(); } }} onDragStart={onDragStart} onDragEnd={onDragEnd} title="Click to select, double-click or press Enter to open"><span className="saved-session-icon"><FolderClock size={22}/></span><div><strong>{item.name}</strong><span>{date(item.startedAt)} · {clock(item.startedAt)} · {item.browser === 'helium' ? 'Helium' : 'Chrome'}</span></div><span>{item.tabCount} tabs</span><ArrowRight size={18}/></button><label className="saved-session-folder" title="Move to folder"><FolderOpen size={13}/><span className="select-wrap"><select aria-label={`Move ${item.name} to folder`} value={item.folderId || ''} onChange={(event) => onMove(item.id, event.target.value || null)}><option value="">Unfiled</option>{options.map(({ folder, depth: optionDepth }) => <option key={folder.id} value={folder.id}>{'\u00A0'.repeat(optionDepth * 2)}{folder.name}</option>)}</select><ChevronDown size={13}/></span></label><div className="saved-session-actions"><button disabled={renameDisabled} onClick={onRenameStart} aria-label={`Rename ${item.name}`} title="Rename session"><Pencil size={13}/></button><button onClick={onDelete} aria-label={`Delete ${item.name}`} title="Delete session"><Trash2 size={13}/></button></div><button className="button secondary restore-session" disabled={disabled} onClick={onRestore}><RefreshCw size={14}/>Restore</button></>}</div>;
 }
 
 function TimelineZoomControl({ axis, zoom, min, max, onChange }: { axis: 'horizontal' | 'vertical'; zoom: number; min: number; max: number; onChange: (zoom: number) => void }) {
@@ -567,7 +735,8 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
     if (viewportRef.current) observer.observe(viewportRef.current);
     return () => observer.disconnect();
   }, []);
-  const padding = 42;
+  const labelWidth = Math.round(Math.min(300, Math.max(165, containerWidth * 0.28)));
+  const padding = labelWidth + 30;
   const plotWidth = Math.max(120, (containerWidth - padding - 30) * zoom);
   const width = padding + plotWidth + 30;
   const tickIntervals = Math.max(1, Math.floor(plotWidth / 100));
@@ -592,11 +761,11 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     setDraggingTime(false);
   };
-  const rowHeight = 60 * verticalZoom;
-  const barHeight = Math.max(22, rowHeight - 11);
-  const headerHeight = 35;
-  const activityRowHeight = Math.max(48, 58 * verticalZoom);
-  const headingHeight = Math.max(24, 34 * verticalZoom);
+  const rowHeight = Math.max(23, (thumbnails ? 52 : 36) * verticalZoom);
+  const barHeight = Math.min(34, rowHeight - 10);
+  const headerHeight = 30;
+  const activityRowHeight = 36;
+  const headingHeight = 27;
   const tabsById = useMemo(() => {
     const map = new Map<string, { tab: BrowserTab; index: number }>();
     allTabs.forEach((tab, index) => map.set(tab.id, { tab, index }));
@@ -610,6 +779,7 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
   const activityTimeFromPointer = (event: { clientX: number }) => {
     const bounds = canvasRef.current?.getBoundingClientRect();
     if (!bounds) return null;
+    if (event.clientX < bounds.left + (viewportRef.current?.scrollLeft || 0) + labelWidth) return null;
     const position = event.clientX - bounds.left;
     if (position < padding || position > width - 30) return null;
     const instant = session.startedAt + ((position - padding) / plotWidth) * span;
@@ -635,8 +805,14 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
       }
     }
   }
-  const contentHeight = cursor + 34;
+  const contentHeight = cursor;
   const previousScale = useRef({ zoom, verticalZoom, plotWidth, contentHeight });
+  // Keep the draggable marker behind the pinned page labels when panning.
+  const updateMarker = () => {
+    const viewport = viewportRef.current;
+    if (viewport) viewport.style.setProperty('--marker-offset', `${nowX - viewport.scrollLeft - labelWidth}px`);
+  };
+  useLayoutEffect(updateMarker, [nowX, labelWidth]);
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const previous = previousScale.current;
@@ -650,24 +826,43 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
   const renderTab = (tab: BrowserTab) => {
     const left = x(tab.openedAt);
     const barWidth = Math.max(8, x(tab.closedAt || now) - left);
-    const showImage = thumbnails && barWidth > 160 && verticalZoom >= 1;
     const number = (tabsById.get(tab.id)?.index ?? -1) + 1;
     return <div className={`timeline-row ${selectedId === tab.id ? 'selected' : ''} ${activeTabIds.has(tab.id) ? 'active-tab' : ''}`} key={tab.id} style={{ height: rowHeight }}>
-      <span className="row-number">{String(number).padStart(2, '0')}</span>
-      <button title={`${tab.title}\n${tab.originalUrl || tab.url}\nOpened ${clock(tab.openedAt)}${tab.closedAt ? ` · Closed ${clock(tab.closedAt)}` : ' · Still open'}${tab.frozen ? '\nFrozen snapshot' : ''}${tab.groupTitle ? `\nGroup: ${tab.groupTitle}` : ''}`} aria-label={`View ${tab.title}`} className={`tab-bar ${siteColor(tab)} ${tab.closedAt ? 'is-closed' : ''} ${tab.frozen ? 'is-frozen' : ''} ${selectedId === tab.id ? 'is-selected' : ''} ${activeTabIds.has(tab.id) ? 'is-active-at-time' : ''} ${barWidth < 120 ? 'compact' : ''}`} style={{ left, width: barWidth, height: barHeight, top: (rowHeight - barHeight) / 2 }} onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>
-        {showImage && <span className="bar-thumbnail">{tab.thumbnail ? <img src={tab.thumbnail} alt={`Thumbnail of ${tab.title}`}/> : <Globe2 size={23}/>}</span>}
-        <span className="bar-content"><span className="bar-title"><SiteIcon tab={tab} size="small"/><strong>{tab.title}</strong>{tab.frozen && <span className="group-chip frozen-chip">FROZEN</span>}{tab.groupTitle && <span className="group-chip" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}>{tab.groupTitle}</span>}{tab.closedAt && barWidth > 200 && <X size={11}/>}</span><span className="bar-subtitle">{domain(tab.originalUrl || tab.url)}<span>·</span>{duration((tab.closedAt || now) - tab.openedAt)}</span></span>
-        {!tab.closedAt && <span className="bar-end-dot"/>}
+      <button className="row-label" data-tab-id={tab.id} aria-pressed={selectedId === tab.id}
+        title={`${tab.title}\n${tab.originalUrl || tab.url}${tab.groupTitle ? '\nGroup: ' + tab.groupTitle : ''}`}
+        onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>
+        <span className="row-number">{String(number).padStart(2, '0')}</span>
+        {thumbnails && tab.thumbnail ? <img src={tab.thumbnail} alt=""/> : <SiteIcon tab={tab} size="small"/>}
+        <span className="row-title">{tab.title || domain(tab.url)}</span>
+        {tab.frozen && <Snowflake size={13} aria-label="Frozen"/>}
+        {tab.groupTitle && <i className="group-dot" style={{ background: tab.groupColor || 'currentColor' }} aria-label={tab.groupTitle}/>}
       </button>
-      {barWidth < 120 && <button className="overflow-tab-label" style={{ left: Math.min(left + barWidth + 7, width - 115) }} onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>{siteName(tab)}</button>}
+      <button title={`${tab.title}\n${tab.originalUrl || tab.url}\nOpened ${clock(tab.openedAt)}${tab.closedAt ? ' · Closed ' + clock(tab.closedAt) : ' · Open'}`}
+        aria-label={`View ${tab.title}`} tabIndex={-1}
+        className={`tab-bar ${tab.closedAt ? 'is-closed' : ''} ${tab.frozen ? 'is-frozen' : ''} ${selectedId === tab.id ? 'is-selected' : ''}`}
+        style={{ left, width: barWidth, height: barHeight, top: (rowHeight - barHeight) / 2 }}
+        onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>
+        {barWidth >= 65 && barHeight >= 16 && <>
+          {barWidth > 140 && <span>{domain(tab.originalUrl || tab.url)}</span>}
+          <time>{duration((tab.closedAt || now) - tab.openedAt)}</time>
+        </>}
+      </button>
     </div>;
   };
 
-  return <div className="timeline-scroll" ref={viewportRef}><div className={`timeline-canvas ${verticalZoom < 1 ? 'dense-lanes' : ''}`} ref={canvasRef} style={{ width, minHeight: contentHeight, '--timeline-heading-height': `${headingHeight}px` } as React.CSSProperties}>
-    <div className="axis-header"><span className="axis-start">TIME</span>{Array.from({ length: tickIntervals + 1 }, (_, i) => <span key={i} style={{ left: padding + i * plotWidth / tickIntervals }}>{clock(session.startedAt + span * i / tickIntervals)}</span>)}</div>
+  return <div className="timeline-scroll" ref={viewportRef} onScroll={updateMarker}><div className="timeline-canvas" ref={canvasRef} style={{ width: Math.max(width, containerWidth), minHeight: contentHeight, '--label-width': `${labelWidth}px`, '--heading-height': `${headingHeight}px`, '--axis-height': `${headerHeight}px` } as React.CSSProperties}>
+    <div className="axis-header">
+      <span className="axis-start">#　 Page</span>
+      {Array.from({ length: tickIntervals + 1 }, (_, i) => {
+        const left = padding + i * plotWidth / tickIntervals;
+        const tick = session.startedAt + span * i / tickIntervals;
+        return tick <= now && Math.abs(left - nowX) > 64 &&
+          <span key={i} style={{ left }}>{span < 300000 ? clockWithSeconds(tick) : clock(tick)}</span>;
+      })}
+    </div>
     <div className="grid-lines">{Array.from({ length: tickIntervals + 1 }, (_, i) => <i key={i} style={{ left: padding + i * plotWidth / tickIntervals }}/>)}</div>
-    <div className={`now-line ${draggingTime ? 'dragging' : ''}`} style={{ left: nowX }} role="slider" aria-label="Timeline position" aria-valuemin={session.startedAt} aria-valuemax={session.endedAt || now} aria-valuenow={time} tabIndex={0} onPointerDown={startTimeDrag} onPointerMove={moveTimeDrag} onPointerUp={endTimeDrag} onPointerCancel={endTimeDrag} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); onTimeChange(Math.max(session.startedAt, Math.min(session.endedAt || now, time + (event.key === 'ArrowRight' ? 1000 : -1000)))); } }}><span>{clockWithSeconds(time)}</span><i/></div>
-    {connections && <svg className="connections" width={width} height={contentHeight} aria-label="Tab opener connections"><defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#b09a7b" strokeWidth="1.2"/></marker><marker id="arrow-selected" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#d49b58" strokeWidth="1.2"/></marker></defs>{visibleTabs.map((tab) => {
+    <div className={`now-line ${draggingTime ? 'dragging' : ''}`} style={{ left: nowX }} role="slider" aria-label="Timeline position" aria-valuetext={clockWithSeconds(time)} aria-valuemin={session.startedAt} aria-valuemax={session.endedAt || now} aria-valuenow={time} tabIndex={0} onPointerDown={startTimeDrag} onPointerMove={moveTimeDrag} onPointerUp={endTimeDrag} onPointerCancel={endTimeDrag} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); onTimeChange(Math.max(session.startedAt, Math.min(session.endedAt || now, time + (event.key === 'ArrowRight' ? 1000 : -1000)))); } }}><span>{clockWithSeconds(time)}</span></div>
+    {connections && <svg className="connections" width={width} height={contentHeight} aria-label="Tab opener connections"><defs><marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="var(--muted)" strokeWidth="1.2"/></marker><marker id="arrow-selected" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="var(--lime)" strokeWidth="1.2"/></marker></defs>{visibleTabs.map((tab) => {
       const openerId = tab.openerId;
       if (!openerId) return null;
       const parentY = rowY.get(openerId);
@@ -676,15 +871,16 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
       if (!parent) return null;
       const targetY = rowY.get(tab.id)!;
       const targetX = x(tab.openedAt);
-      const sourceX = Math.max(x(parent.openedAt) + 9, targetX - 18);
-      const sourceY = parentY + (parentY < targetY ? barHeight / 2 : -barHeight / 2);
-      const bend = parentY < targetY ? 9 : -9;
+      const sourceX = Math.min(x(parent.closedAt || now), targetX - 14);
+      const sourceY = sourceX < x(parent.openedAt) ? parentY : parentY + (parentY < targetY ? barHeight / 2 : -barHeight / 2);
+      const startX = Math.max(x(parent.openedAt), sourceX);
+      const bend = parentY < targetY ? 5 : -5;
       const active = tab.id === selectedId || tab.openerId === selectedId;
-      return <path key={tab.id} d={`M ${sourceX} ${sourceY} L ${sourceX} ${targetY - bend} Q ${sourceX} ${targetY} ${sourceX + 9} ${targetY} L ${targetX - 3} ${targetY}`} stroke={active ? '#d49b58' : '#b7aa98'} strokeWidth={active ? 1.6 : 1.2} opacity={active ? 1 : 0.65} strokeDasharray={tab.openerSource === 'focused-tab' ? '4 3' : undefined} fill="none" markerEnd={`url(#${active ? 'arrow-selected' : 'arrow'})`}/>;
+      return <path key={tab.id} d={`M ${startX} ${sourceY} H ${sourceX} L ${sourceX} ${targetY - bend} Q ${sourceX} ${targetY} ${sourceX + 5} ${targetY} L ${targetX - 3} ${targetY}`} stroke={active ? 'var(--lime)' : 'var(--muted)'} strokeWidth={active ? 1.6 : 1.2} opacity={active ? 1 : 0.65} strokeDasharray={tab.openerSource === 'focused-tab' ? '4 3' : undefined} fill="none" markerEnd={`url(#${active ? 'arrow-selected' : 'arrow'})`}/>;
     })}</svg>}
     <div className="timeline-rows"><div className="activity-row" style={{ height: activityRowHeight }} role="slider" aria-label="Active tabs by second" aria-valuemin={session.startedAt} aria-valuemax={session.endedAt || now} aria-valuenow={activityTime} aria-valuetext={`${clockWithSeconds(activityTime)}: ${activityDescription}`} tabIndex={0} title={`${clockWithSeconds(activityTime)} · ${activityDescription}`} onPointerMove={(event) => setActivityHoverTime(activityTimeFromPointer(event))} onPointerLeave={() => setActivityHoverTime(null)} onClick={(event) => { const second = activityTimeFromPointer(event); if (second !== null) onTimeChange(second); }} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); onTimeChange(Math.max(session.startedAt, Math.min(session.endedAt || now, time + (event.key === 'ArrowRight' ? 1000 : -1000)))); } }}>
-      <div className="activity-row-summary"><strong>ACTIVE TABS</strong><span>{clockWithSeconds(activityTime)} · {activityDescription}</span></div>
-      <div className="activity-row-track" style={{ left: padding, width: plotWidth }}>{activitySegments.map(({ entry, start, end }, index) => { const focused = entry.windows.find((window) => window.windowId === entry.focusedWindowId)?.tabId; const active = entry.windows.filter((window) => window.tabId); const tabId = focused || active[0]?.tabId; const palette = ['#8ca6d3', '#8db6a0', '#c8a87d', '#b39cc9', '#d49da9']; const hash = [...(tabId || '')].reduce((value, character) => value + character.charCodeAt(0), 0); const segmentWidth = Math.max(1, x(end) - x(start)); const title = tabId ? tabTitleAt(tabsById.get(tabId)?.tab, start) : 'No active tab'; return <span key={`${entry.at}-${index}`} className={`activity-segment ${focused ? 'focused' : ''}`} style={{ left: x(start) - padding, width: segmentWidth, backgroundColor: tabId ? palette[hash % palette.length] : '#d9dee4' }}>{segmentWidth > 80 && <span>{title}{active.length > 1 ? ` +${active.length - 1}` : ''}</span>}</span>; })}{plotWidth * 1000 / span >= 4 && <span className="activity-second-ticks" style={{ backgroundSize: `${plotWidth * 1000 / span}px 100%` }}/>}</div>
+      <div className="activity-row-summary"><Activity size={14}/><strong>Active</strong><span>{activityDescription}</span></div>
+      <div className="activity-row-track" style={{ left: padding, width: plotWidth }}>{activitySegments.map(({ entry, start, end }, index) => { const focused = entry.windows.find((window) => window.windowId === entry.focusedWindowId)?.tabId; const active = entry.windows.filter((window) => window.tabId); const tabId = focused || active[0]?.tabId; const palette = ['#8fbafa', '#75d6bc', '#e8ba7b', '#beabfa', '#eda1b6']; const hash = [...(tabId || '')].reduce((value, character) => value + character.charCodeAt(0), 0); const segmentWidth = Math.max(1, x(end) - x(start)); const title = tabId ? tabTitleAt(tabsById.get(tabId)?.tab, start) : 'No active tab'; return <span key={`${entry.at}-${index}`} className={`activity-segment ${focused ? 'focused' : ''}`} style={{ left: x(start) - padding, width: segmentWidth, backgroundColor: tabId ? palette[hash % palette.length] : '#83909e' }}>{segmentWidth > 80 && <span>{title}{active.length > 1 ? ` +${active.length - 1}` : ''}</span>}</span>; })}{plotWidth * 1000 / span >= 4 && <span className="activity-second-ticks" style={{ backgroundSize: `${plotWidth * 1000 / span}px 100%` }}/>}</div>
     </div>{sections.map((section) => <Fragment key={section.key}>
       <button type="button" className={`timeline-separator desktop-separator ${section.isCollapsed ? 'collapsed' : ''}`} onClick={() => onToggle(section.key)} aria-expanded={!section.isCollapsed}><span className="group-mark"><Monitor size={13}/></span><strong>{desktopLabel(section.desktop)}</strong><span className="group-count">{section.tabs.length} {section.tabs.length === 1 ? 'tab' : 'tabs'}</span><span className="separator-chevron">{section.isCollapsed ? <ChevronRight size={13}/> : <ChevronDown size={13}/>}</span></button>
       {!section.isCollapsed && section.windows.map((window) => <Fragment key={window.key}>
@@ -692,7 +888,7 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
         {!window.isCollapsed && window.tabs.map(renderTab)}
       </Fragment>)}
     </Fragment>)}</div>
-    <div className="timeline-start-note" style={{ left: padding }}><span/>The start of something</div>
+
   </div></div>;
 }
 
@@ -701,24 +897,24 @@ function TabDetail({ tab, session, now, onClose, onSelect, isLive, onFocus, onCa
   const opener = session.tabs.find((item) => item.id === tab.openerId);
   const children = session.tabs.filter((item) => item.openerId === tab.id);
   const index = session.tabs.indexOf(tab);
-  return <aside className="tab-detail"><div className="detail-heading"><span>TAB DETAILS</span><div><button className="icon-button" aria-label="Previous tab" disabled={index === 0} onClick={() => onSelect(session.tabs[index - 1].id)}><ChevronLeft size={15}/></button><button className="icon-button" aria-label="Next tab" disabled={index === session.tabs.length - 1} onClick={() => onSelect(session.tabs[index + 1].id)}><ChevronRight size={15}/></button><button className="icon-button" aria-label="Close tab details" onClick={onClose}><X size={16}/></button></div></div><div className="detail-body">
+  return <aside className="tab-detail"><div className="detail-heading"><span>Tab details <b>#{String(index + 1).padStart(2, '0')}</b></span><div><button className="icon-button" title="Previous tab" aria-label="Previous tab" disabled={index === 0} onClick={() => onSelect(session.tabs[index - 1].id)}><ChevronLeft size={15}/></button><button className="icon-button" title="Next tab" aria-label="Next tab" disabled={index === session.tabs.length - 1} onClick={() => onSelect(session.tabs[index + 1].id)}><ChevronRight size={15}/></button><button className="icon-button" aria-label="Close tab details" onClick={onClose}><X size={16}/></button></div></div><div className="detail-body">
      <div className="detail-preview">{tab.thumbnail ? <img src={tab.thumbnail} alt={`Preview of ${tab.title}`}/> : <div className="no-preview"><Globe2 size={32}/><span>{tab.closedAt ? 'No preview captured' : 'Waiting for a preview'}</span></div>}<span className="preview-badge"><span className={`tiny-dot ${tab.closedAt ? 'gray' : 'green'}`}/>{tab.closedAt ? 'Last snapshot' : tab.frozen ? 'Frozen snapshot' : 'Latest snapshot'}</span>{isLive && !tab.closedAt && !tab.frozen && <button disabled={busy} aria-label="Refresh thumbnail" title="Refresh thumbnail" onClick={async () => { setBusy(true); try { await onCapture(); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'spinning' : ''}/></button>}</div>
-     <div className="detail-tab-title"><SiteIcon tab={tab}/><div><h3>{tab.title}</h3>{tab.frozen && <span className="detail-group frozen-detail"><span/> Frozen snapshot</span>}{tab.groupTitle && <span className="detail-group" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}><span/> {tab.groupTitle}</span>}</div></div><div className="detail-url" title={tab.originalUrl || tab.url}>{(tab.originalUrl || tab.url).replace(/^https?:\/\//, '')}</div><span className={`status-label ${tab.closedAt ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{tab.closedAt ? 'Closed tab' : tab.frozen ? 'Frozen snapshot' : 'Currently open'}</span>
-    <div className="detail-metadata"><div><span>Opened at</span><strong>{clock(tab.openedAt)}<span className="seconds">:{String(new Date(tab.openedAt).getSeconds()).padStart(2, '0')}</span></strong></div><div><span>Time {tab.closedAt ? 'open' : 'so far'}</span><strong>{duration((tab.closedAt || now) - tab.openedAt)}</strong></div>{tab.closedAt && <div><span>Closed at</span><strong>{clock(tab.closedAt)}</strong></div>}</div>
-    <div className="detail-section"><div className="detail-section-label"><GitBranch size={14}/><span>THE CONNECTION</span></div>{opener ? <><p>{tab.openerSource === 'focused-tab' ? 'Inferred from focused tab' : 'Opened from'}</p><button className="related-tab" onClick={() => onSelect(opener.id)}><SiteIcon tab={opener} size="small"/><span>{opener.title}</span><ArrowUpRight size={13}/></button></> : <p className="root-note">A fresh thread. No parent tab was reported.</p>}{children.length > 0 && <><p>Led to {children.length} {children.length === 1 ? 'new tab' : 'new tabs'}</p>{children.map((child) => <button className="related-tab" key={child.id} onClick={() => onSelect(child.id)}><SiteIcon tab={child} size="small"/><span>{child.title}</span><ArrowDownToLine size={12}/></button>)}</>}</div>
+     <div className="detail-tab-title"><SiteIcon tab={tab}/><div><h3>{tab.title}</h3>{tab.frozen && <span className="detail-group frozen-detail"><span/> Frozen snapshot</span>}{tab.groupTitle && <span className="detail-group" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}><span/> {tab.groupTitle}</span>}</div></div><div className="detail-url" title={tab.originalUrl || tab.url}>{(tab.originalUrl || tab.url).replace(/^https?:\/\//, '')}</div><span className={`status-label ${tab.closedAt && tab.closedAt <= now ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{tab.closedAt ? 'Closed tab' : tab.frozen ? 'Frozen snapshot' : 'Currently open'}</span>
+    <div className="detail-metadata"><div><span>Opened at</span><strong>{clock(tab.openedAt)}<span className="seconds">:{String(new Date(tab.openedAt).getSeconds()).padStart(2, '0')}</span></strong></div><div><span>Duration</span><strong>{duration(Math.min(tab.closedAt || now, now) - tab.openedAt)}</strong></div>{tab.closedAt && <div><span>Closed at</span><strong>{clock(tab.closedAt)}</strong></div>}</div>
+    <div className="detail-section"><div className="detail-section-label"><GitBranch size={14}/><span>CONNECTIONS</span></div>{opener ? <><p>{tab.openerSource === 'focused-tab' ? 'Inferred from focused tab' : 'Opened from'}</p><button className="related-tab" onClick={() => onSelect(opener.id)}><SiteIcon tab={opener} size="small"/><span>{opener.title}</span><ArrowUpRight size={13}/></button></> : <p className="root-note">No parent tab</p>}{children.length > 0 && <><p>Opened {children.length} {children.length === 1 ? 'tab' : 'tabs'}</p>{children.map((child) => <button className="related-tab" key={child.id} onClick={() => onSelect(child.id)}><SiteIcon tab={child} size="small"/><span>{child.title}</span><ArrowDownToLine size={12}/></button>)}</>}</div>
     <div className="detail-section navigation-section"><div className="detail-section-label"><Clock3 size={14}/><span>PAGE HISTORY</span><span className="count-pill">{tab.navigations.length}</span></div>{tab.navigations.slice(-4).reverse().map((nav, i) => <div className="navigation-item" key={`${nav.at}-${i}`}><span className="navigation-dot"/><div><strong title={nav.url}>{nav.title || domain(nav.url)}</strong><span>{clock(nav.at)}</span></div></div>)}{tab.navigations.length > 4 && <span className="history-more">+ {tab.navigations.length - 4} earlier pages in the export</span>}</div>
-    {tab.groupHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Layers3 size={14}/><span>GROUP HISTORY</span><span className="count-pill">{tab.groupHistory.length - 1}</span></div>{tab.groupHistory.slice(1).reverse().map((group, i) => <div className="navigation-item" key={`${group.at}-${i}`}><span className="navigation-dot"/><div><strong>{group.title || 'Removed from tab group'}</strong><span>{clock(group.at)} · group membership event</span></div></div>)}</div>}
-    {tab.windowHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Monitor size={14}/><span>WINDOW MOVEMENT</span><span className="count-pill">{tab.windowHistory.length - 1}</span></div>{tab.windowHistory.slice(1).reverse().map((move, i) => <div className="navigation-item" key={`${move.at}-${i}`}><span className="navigation-dot"/><div><strong>Moved to window {move.windowId}</strong><span>{clock(move.at)} · captured independently of page activity</span></div></div>)}</div>}
-      {isLive && !tab.closedAt ? <div className="detail-actions"><button className="button secondary full-width" onClick={onFocus}>Go to tab<ExternalLink size={14}/></button>{tab.frozen ? <button className="button secondary full-width" onClick={onUnfreeze}><RefreshCw size={14}/>Return to original page</button> : session.connectionMode !== 'attached' && <button className="button secondary full-width" onClick={onFreeze}><Snowflake size={14}/>Freeze tab</button>}<button className="text-button close-tab-button" onClick={onCloseTab}><X size={13}/>Close browser tab</button></div> : <div className="detail-footnote"><ShieldCheck size={12}/>{session.id === 'demo' ? 'A little preview of what\'s possible.' : 'This moment is saved on your device.'}</div>}
+    {tab.groupHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Layers3 size={14}/><span>GROUP HISTORY</span><span className="count-pill">{tab.groupHistory.length - 1}</span></div>{tab.groupHistory.slice(1).reverse().map((group, i) => <div className="navigation-item" key={`${group.at}-${i}`}><span className="navigation-dot"/><div><strong>{group.title || 'Removed from tab group'}</strong><span>{clock(group.at)}</span></div></div>)}</div>}
+    {tab.windowHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Monitor size={14}/><span>WINDOW MOVEMENT</span><span className="count-pill">{tab.windowHistory.length - 1}</span></div>{tab.windowHistory.slice(1).reverse().map((move, i) => <div className="navigation-item" key={`${move.at}-${i}`}><span className="navigation-dot"/><div><strong>Moved to window {move.windowId}</strong><span>{clock(move.at)}</span></div></div>)}</div>}
+      {isLive && !tab.closedAt ? <div className="detail-actions"><button className="button secondary full-width" onClick={onFocus}>Go to tab<ExternalLink size={14}/></button>{tab.frozen ? <button className="button secondary full-width" onClick={onUnfreeze}><RefreshCw size={14}/>Return to original page</button> : session.connectionMode !== 'attached' && <button className="button secondary full-width" onClick={onFreeze}><Snowflake size={14}/>Freeze tab</button>}<button className="text-button close-tab-button" onClick={onCloseTab}><X size={13}/>Close browser tab</button></div> : null}
   </div></aside>;
 }
 
-function Modal({ title, subtitle, children, onClose }: { title: string; subtitle: string; children: React.ReactNode; onClose: () => void }) {
+function Modal({ title, subtitle, children, onClose }: { title: string; subtitle?: string; children: React.ReactNode; onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement;
     const element = dialogRef.current;
-    const focusable = () => Array.from(element?.querySelectorAll<HTMLElement>('button:not(:disabled), input, select, [tabindex="0"]') || []);
+    const focusable = () => Array.from(element?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]') || []);
     focusable()[0]?.focus();
     const trap = (event: KeyboardEvent) => {
       if (event.key !== 'Tab') return;
@@ -729,7 +925,7 @@ function Modal({ title, subtitle, children, onClose }: { title: string; subtitle
     element?.addEventListener('keydown', trap);
     return () => { element?.removeEventListener('keydown', trap); previous?.focus(); };
   }, []);
-  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" ref={dialogRef}><div className="modal-top"><span className="modal-logo"><Layers3 size={23}/></span><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={20}/></button></div><h2 id="modal-title">{title}</h2><p className="modal-subtitle">{subtitle}</p>{children}</div></div>;
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><div className="modal" role="dialog" onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); onClose(); } }} aria-modal="true" aria-labelledby="modal-title" ref={dialogRef}><div className="modal-top"><h2 id="modal-title">{title}</h2><button className="icon-button" onClick={onClose} aria-label="Close dialog"><X size={17}/></button></div>{subtitle && <p className="modal-subtitle">{subtitle}</p>}{children}</div></div>;
 }
 
 function LaunchDialog({ onClose, onLaunch, onAttach, onDemo, running, network }: { onAttach: (options: AttachOptions) => Promise<void>; onClose: () => void; onLaunch: (options: LaunchOptions) => Promise<void>; onDemo: () => void; running: boolean; network: NetworkState | null }) {
@@ -746,7 +942,7 @@ function LaunchDialog({ onClose, onLaunch, onAttach, onDemo, running, network }:
   const [setupMessage, setSetupMessage] = useState('');
   const [openingSettings, setOpeningSettings] = useState(false);
   const attachOptions = { browser, executable: executable || undefined, userDataDir: userDataDir || undefined, address: address || undefined };
-  const [name, setName] = useState('A new rabbit hole');
+  const [name, setName] = useState(() => `Session ${clock(Date.now())}`);
   const [url, setUrl] = useState('https://www.google.com');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -755,20 +951,20 @@ function LaunchDialog({ onClose, onLaunch, onAttach, onDemo, running, network }:
   const sources = network?.config.mode !== 'off' ? network?.peers.filter((peer) => peer.connected).flatMap((peer) => (peer.data?.state.sessions || []).filter((runtime) => runtime.status === 'live' && !runtime.session.mirror).map((runtime) => ({ key: `${peer.id}/${runtime.session.id}`, peerId: peer.id, sessionId: runtime.session.id, label: `${peer.data?.name} · ${runtime.session.name}` }))) || [] : [];
   const selectedSource = sources.find((item) => item.key === source);
   useEffect(() => { api?.getBrowsers().then((items) => { setBrowsers(items); const saved = preferences.current; const savedBrowser = saved?.browser || 'helium'; const savedUsable = !!saved?.executables?.[savedBrowser] || !!items.find((item) => item.id === savedBrowser)?.path; if (!savedUsable) setBrowser(items.find((item) => item.id === 'helium')?.path ? 'helium' : 'chrome'); }).catch((err) => setError(err.message)); }, []);
-  return <Modal title="Where will curiosity take you?" subtitle="Launch a fresh browser or track the one you’re using." onClose={busy || openingSettings ? () => {} : onClose}>
-    {!api ? <div className="desktop-notice"><Monitor size={19}/><div><strong>You’re in the web preview.</strong><p>Browser launching is available in the Electron desktop app. Run <code>npm run dev</code> from this project to connect a local browser.</p></div></div> : running ? <div className="desktop-notice"><Radio size={19}/><div><strong>A session is already running.</strong><p>End your current session before starting a new one.</p></div></div> : null}
+  return <Modal title="New session" onClose={busy || openingSettings ? () => {} : onClose}>
+    {!api ? <div className="desktop-notice"><Monitor size={19}/><div><strong>Web preview</strong><p>Browser controls require the desktop app.</p></div></div> : running ? <div className="desktop-notice"><Radio size={19}/><div><strong>A session is already running.</strong><p>End your current session before starting a new one.</p></div></div> : null}
     <div className="session-mode-options" role="group" aria-label="Session type"><button type="button" className={`button ${mode === 'launch' ? 'primary' : 'secondary'}`} disabled={busy || openingSettings} onClick={() => { setMode('launch'); setError(''); }}>Launch new browser</button><button type="button" className={`button ${mode === 'attach' ? 'primary' : 'secondary'}`} disabled={busy || openingSettings} onClick={() => { setMode('attach'); setError(''); }}>Track active session</button><button type="button" className={`button ${mode === 'mirror' ? 'primary' : 'secondary'}`} disabled={busy || openingSettings} onClick={() => { setMode('mirror'); setError(''); }}>Remote mirror</button></div>
     <form aria-busy={busy} onSubmit={async (event) => { event.preventDefault(); if (mode === 'mirror' && !selectedSource) { setError('Choose a connected remote session.'); return; } setBusy(true); setError(''); try { writeLaunchPreferences({ browser, executables }); if (mode === 'attach') await onAttach({ ...attachOptions, name }); else if (mode === 'mirror' && selectedSource) await onLaunch({ url: 'about:blank', name, mirror: { peerId: selectedSource.peerId, sessionId: selectedSource.sessionId }, mirrorExecutables: executables }); else await onLaunch({ browser, executable: executable || undefined, url, name }); } catch (err) { setError(err instanceof Error ? err.message : 'Unable to launch the browser.'); } finally { setBusy(false); } }}>
-      <fieldset className="session-fields" disabled={busy || openingSettings}>{mode === 'mirror' && <><label className="field-label" htmlFor="mirror-source">REMOTE SESSION</label><select id="mirror-source" className="form-input" value={source} onChange={(event) => setSource(event.target.value)}><option value="">Choose a live remote session</option>{sources.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select><p className="modal-description">Follow remote windows, navigation, and active tabs. On Windows, desktops map by number (1 → 1, 2 → 2); create the needed local desktops first. Changes on either machine update the other. Connection loss pauses syncing; local edits sync after reconnection.</p>{!sources.length && <p className="form-error">Connect an instance with a live session in Network instances first.</p>}</>}{mode !== 'mirror' && <><label className="field-label">YOUR BROWSER</label><div className="browser-options">{(['helium', 'chrome'] as const).map((item) => <button type="button" key={item} className={`browser-option ${browser === item ? 'selected' : ''}`} onClick={() => setBrowser(item)}><span className={`browser-logo ${item}`}>{item === 'helium' ? <span>He</span> : <Globe2 size={24}/>}</span><span><strong>{item === 'helium' ? 'Helium' : 'Google Chrome'}</strong><small>{api ? browsers.find((b) => b.id === item)?.path ? 'Detected on your device' : 'Choose an executable' : 'Chromium-powered'}</small></span><span className="radio-circle">{browser === item && <span/>}</span></button>)}</div></>}
-      <label className="field-label" htmlFor="session-name">SESSION NAME</label><input id="session-name" className="form-input" value={name} onChange={(event) => setName(event.target.value)} placeholder="A new rabbit hole" maxLength={80}/>
+      <fieldset className="session-fields" disabled={busy || openingSettings}>{mode === 'mirror' && <><label className="field-label" htmlFor="mirror-source">REMOTE SESSION</label><select id="mirror-source" className="form-input" value={source} onChange={(event) => setSource(event.target.value)}><option value="">Choose a live remote session</option>{sources.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}</select><p className="modal-description">Follow remote windows, navigation, and active tabs. On Windows, desktops map by number (1 → 1, 2 → 2); create the needed local desktops first. Changes on either machine update the other. Connection loss pauses syncing; local edits sync after reconnection.</p>{!sources.length && <p className="form-error">Connect an instance with a live session in Network instances first.</p>}</>}{mode !== 'mirror' && <><label className="field-label">BROWSER</label><div className="browser-options">{(['helium', 'chrome'] as const).map((item) => <button type="button" key={item} aria-pressed={browser === item} className={`browser-option ${browser === item ? 'selected' : ''}`} onClick={() => setBrowser(item)}><span className={`browser-logo ${item}`}>{item === 'helium' ? <span>He</span> : <Globe2 size={24}/>}</span><span><strong>{item === 'helium' ? 'Helium' : 'Google Chrome'}</strong><small>{api ? browsers.find((b) => b.id === item)?.path ? 'Detected' : 'Choose an executable' : 'Chromium-powered'}</small></span><span className="radio-circle">{browser === item && <span/>}</span></button>)}</div></>}
+      <label className="field-label" htmlFor="session-name">SESSION NAME</label><input id="session-name" className="form-input" value={name} onChange={(event) => setName(event.target.value)} placeholder="Session name" maxLength={80}/>
       {mode === 'launch' && <><label className="field-label" htmlFor="start-url">STARTING PAGE</label><input id="start-url" className="form-input" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://www.google.com"/></>}
       {mode === 'attach' && <div className="debugging-setup"><p>Track open tabs and browsing from now on. If debugging is off, connecting opens the browser’s setup tab. Enable remote debugging, then connect again.</p><p><strong>When your browser asks to allow debugging, click Allow.</strong> Keep an eye on the browser while Tabline connects.</p><button type="button" className="button secondary" disabled={!api || openingSettings} onClick={async () => { setError(''); setOpeningSettings(true); try { await api!.openDebuggingSettings(attachOptions); setSetupMessage('In the browser tab, enable remote debugging. Return here and click Track active session, then Allow in the browser prompt.'); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setOpeningSettings(false); } }}><ExternalLink size={15}/>{openingSettings ? 'Opening…' : 'Open debugging settings'}</button><p className="debugging-address">chrome://inspect/#remote-debugging</p>{setupMessage && <p role="status">{setupMessage}</p>}</div>}
-      {mode !== 'mirror' && <><button type="button" className="advanced-toggle" onClick={() => setAdvanced(!advanced)}><Settings2 size={14}/>{mode === 'attach' ? 'Connection settings' : 'Browser executable'} <ChevronDown size={13} className={advanced ? 'rotate' : ''}/></button>
+      {mode !== 'mirror' && <><button type="button" className="advanced-toggle" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}><Settings2 size={14}/>{mode === 'attach' ? 'Connection settings' : 'Browser executable'} <ChevronDown size={13} className={advanced ? 'rotate' : ''}/></button>
       {advanced && <>{mode === 'attach' && <><label className="field-label" htmlFor="active-profile">USER DATA DIRECTORY (OPTIONAL)</label><input id="active-profile" className="form-input" value={userDataDir} onChange={(event) => setUserDataDir(event.target.value)} placeholder="Auto-detect the browser’s default profile"/><label className="field-label" htmlFor="debugging-address">LOCAL DEBUGGING ADDRESS (OPTIONAL)</label><input id="debugging-address" className="form-input" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="http://127.0.0.1:9222"/></>}<div className="executable-field"><input className="form-input" aria-label="Browser executable path" value={executable} onChange={(event) => setExecutable(event.target.value)} placeholder={browsers.find((item) => item.id === browser)?.path || 'Full path to browser executable'}/><button type="button" className="button secondary" disabled={!api} onClick={async () => { const target = browser; try { const result = await api!.chooseExecutable(); if (result) setExecutable(result, target); } catch (err) { setError(String(err)); } }}><FolderOpen size={16}/>Browse</button></div></>}</>}
-      <div className="profile-note"><ShieldCheck size={15}/><span>{mode === 'mirror' ? <>The local browser is chosen automatically to match the source when available.<br/>A dedicated profile keeps your usual browser separate.</> : mode === 'attach' ? <>Your current browser stays open when tracking ends.<br/>Existing history is not imported. Groups and freezing require a launched session.</> : <>A dedicated browser profile. A localhost-only connection.<br/>Your usual browser stays right where it is.</>}</span></div></fieldset>
+      <div className="profile-note"><ShieldCheck size={15}/><span>{mode === 'mirror' ? <>The local browser is chosen automatically to match the source when available.<br/>A dedicated profile keeps your usual browser separate.</> : mode === 'attach' ? <>Your current browser stays open when tracking ends.<br/>Existing history is not imported. Groups and freezing require a launched session.</> : <>Uses a separate browser profile and a localhost connection.</>}</span></div></fieldset>
       {error && <div className="form-error" role="alert">{error}</div>}
       <button type="submit" className="button primary full-width launch-submit" disabled={!api || running || busy || openingSettings || (mode === 'mirror' && !selectedSource)}>{busy ? <RefreshCw size={16} className="spinning"/> : <ArrowUpRight size={17}/>} {busy ? (mode === 'attach' ? 'Click Allow in your browser…' : 'Connecting your browser…') : mode === 'attach' ? 'Track active session' : mode === 'mirror' ? 'Start remote mirror' : `Launch ${browser === 'helium' ? 'Helium' : 'Chrome'}`}</button>
-      {!running && <button type="button" className="text-button demo-link" disabled={busy || openingSettings} onClick={onDemo}>Just looking? Explore a demo <ArrowRight size={14}/></button>}
+      {!running && <button type="button" className="text-button demo-link" disabled={busy || openingSettings} onClick={onDemo}>Open demo <ArrowRight size={14}/></button>}
     </form>
   </Modal>;
 }

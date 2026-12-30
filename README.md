@@ -16,6 +16,14 @@ The tab list view is a compact table of pages, open time, duration, and status.
 
 ![Tab list view with columns for page, opened time, duration, and status](docs/tab-list.png)
 
+## Keyboard controls
+
+Press `?` for shortcuts. Use `1`, `2`, and `3` to switch between the workspace, saved sessions, and network settings. Press `N` to start a session or `D` on the idle screen to open the demo.
+
+In the workspace, `T` shows the timeline and `L` shows the tab list. Search with `/` or `Ctrl+K` (`Cmd+K` on macOS), then press `Enter` to select a result. Move between visible rows with `↑` and `↓` or `K` and `J`. Press `Enter` on an open row in a live session to focus its browser tab. Use `Esc` to dismiss search, details, or a dialog.
+
+The tab list includes closed tabs by default. Move the timeline marker to narrow the list to tabs open at that instant. Choose **Reset time** in the status bar to return to the full session.
+
 ## Run
 
 Requires **Node.js 22+** and a local installation of **Helium** or **Google Chrome** (Chromium also works with a custom executable path).
@@ -63,7 +71,7 @@ Installers are placed in `release/`. `npm run dist:dir` creates an unpacked desk
 - **Thumbnails** — real JPEG snapshots after page changes and approximately every 60 seconds. Select a tab to view a larger preview or refresh it manually.
 - **Tab details** — page history, parent and child tabs, duration, and buttons to focus or close an open browser tab.
 - **Tab freezer** — the Tabline companion extension can turn an individual tab into a persistent local short URL backed by its latest screenshot. Tabs inactive for five minutes get a preserved screenshot; after ten minutes they move to the snapshot page. The snapshot page has a floating return button, and the app's tab details panel also provides **Freeze tab** and **Return to original page** controls for live tabs. The extension can whitelist the current tab; its **Freeze all tabs** action freezes other tabs across all browser windows and virtual desktops, leaving the current tab and whitelisted pages untouched. Open the extension popup and check **Disable freezing** to stop both automatic and manual freezing across all local Tabline sessions. The setting persists across restarts; already frozen tabs can still return to their original pages. The checkbox also works while disconnected: it saves the preference in the extension and applies it when the local Tabline connection returns. Extension UI pages are excluded from the timeline.
-- **Concurrent sessions** — track multiple browser sessions at once and switch between them from the session tabs or sidebar. Every session has an isolated browser data directory cloned from the previous session; restoring a saved session automatically duplicates its profile and timeline into a new live session.
+- **Concurrent sessions** — track multiple browser sessions at once and switch between them from the session tabs. Every session has an isolated browser data directory cloned from the previous session; restoring a saved session automatically duplicates its profile and timeline into a new live session.
 - **Network instances** — monitor several Tabline machines simultaneously, with automatically updating remote timelines and reconnection. Client mode waits for another instance to request a saved-session restore on the client machine.
 - **Saved sessions** — automatically persist timelines, navigation history, and thumbnails locally. Click a saved session to select it, double-click to open it, or drag it to reorder. Organize sessions into folders, rename or delete them, and export an opened session as portable JSON. In **Saved sessions**, click **Import session** to load a JSON export, or **Import from remote** to choose a connected machine. Imports create independent local copies with new IDs, preserving history, thumbnails, groups, and tab connections. Open an imported session to view its timeline or restore its tabs locally. Deleting a session also deletes its browser data directory.
 - **Crash recovery** — save changes to disk before displaying updates, with atomic replacement and a backup of the previous save. After an interruption, open **Saved sessions** to recover the timeline and restore its open tabs. Folder organization and freezer data also recover from complete pending saves or backups.
