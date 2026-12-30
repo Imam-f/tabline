@@ -33,11 +33,16 @@ export function makeDemo(): Session {
         ...(Number(minute) >= 21 ? [{ windowId: '2', tabId: 'vercel' }] : []),
       ],
     })),
-    tabs: entries.map(([id, title, url, opened, closed, openerId, accent, dark]) => ({
-      id, title, url, openedAt: start + opened * 60000, closedAt: closed === null ? null : start + closed * 60000,
-      openerId, windowId: id === 'vercel' ? '2' : '1', desktopId: '1', windowHistory: [{ windowId: id === 'vercel' ? '2' : '1', desktopId: '1', at: start + opened * 60000 }], active: id === 'react', focused: id === 'react', groupId: ['react', 'react-learn'].includes(id) ? 1 : null, groupTitle: ['react', 'react-learn'].includes(id) ? 'Learning React' : null, groupColor: ['react', 'react-learn'].includes(id) ? 'cyan' : null, groupCollapsed: false, groupHistory: [], thumbnail: demoThumbnail(id.startsWith('react') ? 'React' : id.charAt(0).toUpperCase() + id.slice(1), accent, dark),
-      thumbnailAt: Date.now() - 12000,
-      navigations: [{ url, title, at: start + opened * 60000 }],
-    })),
+    tabs: entries.map(([id, title, url, opened, closed, openerId, accent, dark]) => {
+      const windowId = id === 'vercel' ? '2' : '1';
+      const desktopId = windowId;
+      const openedAt = start + opened * 60000;
+      return {
+        id, title, url, openedAt, closedAt: closed === null ? null : start + closed * 60000,
+        openerId, windowId, desktopId, windowHistory: [{ windowId, desktopId, at: openedAt }], active: id === 'react', focused: id === 'react', groupId: ['react', 'react-learn'].includes(id) ? 1 : null, groupTitle: ['react', 'react-learn'].includes(id) ? 'Learning React' : null, groupColor: ['react', 'react-learn'].includes(id) ? 'cyan' : null, groupCollapsed: false, groupHistory: [], thumbnail: demoThumbnail(id.startsWith('react') ? 'React' : id.charAt(0).toUpperCase() + id.slice(1), accent, dark),
+        thumbnailAt: Date.now() - 12000,
+        navigations: [{ url, title, at: openedAt }],
+      };
+    }),
   };
 }

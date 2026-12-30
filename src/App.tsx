@@ -52,6 +52,7 @@ export default function App() {
   const [archived, setArchived] = useState<Session | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(api ? null : 'react');
   const [view, setView] = useState<'timeline' | 'list'>('timeline');
+  const [screenTabId, setScreenTabId] = useState<string | null>(null);
   const [page, setPage] = useState<'workspace' | 'sessions' | 'network'>('workspace');
   const [network, setNetwork] = useState<NetworkState | null>(null);
   const [remote, setRemote] = useState<{ peerId: string; sessionId: string } | null>(null);
@@ -114,6 +115,7 @@ export default function App() {
     { id: 'linked', label: 'Linked', tabs: matching.filter((tab) => !!tab.openerId) },
   ], [matching, atMarker]);
   const filtered = filters.find((option) => option.id === filter)?.tabs ?? matching;
+  const screenTab = selected ?? (currentTab?.thumbnail ? currentTab : session?.tabs.find((tab) => tab.thumbnail) ?? currentTab ?? session?.tabs[0]);
   const launching = state.status === 'launching' || state.status === 'stopping';
   const idle = !session && !remote;
   const tabRows = useRef<HTMLDivElement>(null);
@@ -141,7 +143,7 @@ export default function App() {
   }, [idle, page]);
   useEffect(() => {
     function handler(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.altKey || showLaunch || showHelp || showStop || deletingSessionIds) return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || screenTabId !== null || showLaunch || showHelp || showStop || deletingSessionIds) return;
       const target = event.target instanceof HTMLElement ? event.target : document.body;
       const workspace = page === 'workspace';
       if (event.ctrlKey || event.metaKey) {
@@ -169,6 +171,7 @@ export default function App() {
         if (key === '/') searchRef.current?.focus();
         else if (key === 't') setView('timeline');
         else if (key === 'l') setView('list');
+        else if (key === 's' && screenTab) openScreen();
         else if (key === 'escape') setSelectedId(null);
         else if (key === 'enter' && target.dataset.tabId && isLive) focusTab(target.dataset.tabId);
         else if (fromSearch || ['arrowdown', 'arrowup', 'j', 'k'].includes(key)) {
@@ -196,6 +199,10 @@ export default function App() {
       setSessionName('');
     }
   }, [editingSessionId, selectedSessionIds.size]);
+
+  function openScreen() {
+    if (screenTab) setScreenTabId(screenTab.id);
+  }
 
   async function action(operation: () => Promise<unknown>, success?: string) {
     try { await operation(); if (success) setToast(success); } catch (error) { setToast(error instanceof Error ? error.message : 'Something went wrong. Please try again.'); }
@@ -543,6 +550,7 @@ export default function App() {
               <div className="view-switch">
                 <button aria-pressed={view === 'timeline'} onClick={() => setView('timeline')} title="Timeline (T)"><Activity size={15}/>Timeline</button>
                 <button aria-pressed={view === 'list'} onClick={() => setView('list')} title="Tab list (L)"><LayoutList size={15}/>Tab list</button>
+                <button onClick={openScreen} disabled={!screenTab} aria-haspopup="dialog" title="Screen view (S)"><Monitor size={15}/>Screen view</button>
               </div>
               <div className="filters" role="group" aria-label="Filter tabs">
                 {filters.map(({ id, label, tabs }) => <button key={id} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span>{tabs.length}</span></button>)}
@@ -569,7 +577,7 @@ export default function App() {
                   </> : <span>{filtered.length} of {visibleTabs.length} tabs · {timelineTime === null ? 'All times' : `Open at ${clockWithSeconds(restoreTime)}`}</span>}
                 </div>
               </div>
-              {selected && session && <TabDetail tab={selected} session={session} now={sessionNow} onClose={() => setSelectedId(null)} onSelect={setSelectedId} isLive={isLive} onFocus={() => action(() => api!.focusTab(selected.id))} onCapture={() => action(async () => { const image = await api!.capture(selected.id); if (!image) throw new Error('This tab is no longer available for capture.'); }, 'Thumbnail refreshed.')} onFreeze={() => action(async () => { const result = await api!.freezeTab(selected.id); if (!result.shortUrl) throw new Error('This tab could not be frozen.'); }, 'Tab frozen into a local snapshot.')} onUnfreeze={() => action(async () => { const result = await api!.unfreezeTab(selected.id); if (!result.originalUrl) throw new Error('This tab could not be returned.'); }, 'Returned to the original page.')} onCloseTab={() => action(() => api!.closeTab(selected.id), 'Tab closed.')}/>}
+              {selected && session && <TabDetail tab={selected} session={session} now={sessionNow} onClose={() => setSelectedId(null)} onSelect={setSelectedId} isLive={isLive} onFocus={() => action(() => api!.focusTab(selected.id))} onScreen={openScreen} onCapture={() => action(async () => { const image = await api!.capture(selected.id); if (!image) throw new Error('This tab is no longer available for capture.'); }, 'Thumbnail refreshed.')} onFreeze={() => action(async () => { const result = await api!.freezeTab(selected.id); if (!result.shortUrl) throw new Error('This tab could not be frozen.'); }, 'Tab frozen into a local snapshot.')} onUnfreeze={() => action(async () => { const result = await api!.unfreezeTab(selected.id); if (!result.originalUrl) throw new Error('This tab could not be returned.'); }, 'Returned to the original page.')} onCloseTab={() => action(() => api!.closeTab(selected.id), 'Tab closed.')}/>}
             </div>
           </section>}
         </>}
@@ -582,11 +590,12 @@ export default function App() {
           {currentTab ? `W${currentTab.windowId || '?'} · ${tabTitleAt(currentTab, restoreTime)}` : 'No focused tab'}
         </span>
         <span className="key-hint"><kbd>↑↓</kbd> Select</span>
-        <span className="key-hint"><kbd>T</kbd><kbd>L</kbd> View</span>
+        <span className="key-hint"><kbd>T</kbd><kbd>L</kbd><kbd>S</kbd> View</span>
         <span className="key-hint"><kbd>Esc</kbd> Dismiss</span>
       </>}
       <button className="shortcuts" onClick={() => setShowHelp(true)}><kbd>?</kbd> Shortcuts</button>
     </footer>
+    {screenTabId !== null && <ScreenView tabs={session?.tabs ?? []} initialTabId={screenTabId} onClose={() => setScreenTabId(null)}/>}
     {showLaunch && <LaunchDialog
       network={network}
       onClose={() => setShowLaunch(false)}
@@ -599,7 +608,7 @@ export default function App() {
       <dl className="help-list">
         <dt>Workspace / Saved sessions / Network</dt><dd>1 / 2 / 3</dd>
         <dt>New session / demo from idle screen</dt><dd>N / D</dd>
-        <dt>Timeline / Tab list</dt><dd>T / L</dd>
+        <dt>Timeline / Tab list / Screen view</dt><dd>T / L / S</dd>
         <dt>Search tabs</dt><dd>/ or Ctrl+K</dd>
         <dt>Select first search result / focus live tab</dt><dd>Enter</dd>
         <dt>Previous / next visible tab</dt><dd>↑ / ↓ or K / J</dd>
@@ -892,13 +901,81 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
   </div></div>;
 }
 
-function TabDetail({ tab, session, now, onClose, onSelect, isLive, onFocus, onCapture, onFreeze, onUnfreeze, onCloseTab }: { tab: BrowserTab; session: Session; now: number; onClose: () => void; onSelect: (id: string) => void; isLive: boolean; onFocus: () => void; onCapture: () => void; onFreeze: () => void; onUnfreeze: () => void; onCloseTab: () => void }) {
+function ScreenView({ tabs, initialTabId, onClose }: { tabs: BrowserTab[]; initialTabId: string; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const desktops = useMemo(() => groupTabsByDesktop(tabs), [tabs]);
+  const [desktopId, setDesktopId] = useState(() => desktops.find((desktop) => desktop.tabs.some((tab) => tab.id === initialTabId))?.desktop);
+  const [selectedTabs, setSelectedTabs] = useState(() => new Map(desktopId === undefined ? [] : [[desktopId, initialTabId]]));
+  const desktop = desktops.find((group) => group.desktop === desktopId) ?? desktops[0];
+  const tab = desktop && (desktop.tabs.find((item) => item.id === selectedTabs.get(desktop.desktop))
+    ?? desktop.tabs.find((item) => item.thumbnail) ?? desktop.tabs[0]);
+  useLayoutEffect(() => { dialogRef.current?.showModal(); }, []);
+  useLayoutEffect(() => {
+    dialogRef.current?.querySelectorAll('[role="tab"][aria-selected="true"]').forEach((button) => {
+      button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }, [desktop?.desktop, tab?.id]);
+
+  function close() {
+    dialogRef.current?.close();
+    onClose();
+  }
+
+  function handleTabKeys(event: React.KeyboardEvent<HTMLDivElement>) {
+    const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!keys.includes(event.key)) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    const index = buttons.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const offset = event.key === 'ArrowLeft' ? -1 : 1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + offset + buttons.length) % buttons.length;
+    buttons[next].focus();
+    buttons[next].click();
+  }
+
+  return <dialog className="screen-view" ref={dialogRef} aria-label="Screen view" onCancel={(event) => { event.preventDefault(); close(); }}>
+    <div className="screen-view-toolbar">
+      <div className="screen-view-tabs" role="tablist" aria-label="Desktops" onKeyDown={handleTabKeys}>
+        {desktops.map((group, index) => {
+          const desktopIndex = group.tabs.find((item) => item.desktopIndex != null)?.desktopIndex;
+          const active = group === desktop;
+          return <button key={group.key} id={`screen-desktop-${index}`} role="tab" aria-selected={active} tabIndex={active ? 0 : -1}
+            aria-controls="screen-desktop-panel" onClick={() => setDesktopId(group.desktop)} title={group.desktop === 'unknown' ? undefined : group.desktop}>
+            <Monitor size={14}/>{desktopIndex == null ? desktopLabel(group.desktop) : `Desktop ${desktopIndex + 1}`}
+          </button>;
+        })}
+      </div>
+      <button className="icon-button" onClick={close} aria-label="Close Screen view" title="Close Screen view (Esc)"><X size={17}/></button>
+    </div>
+    {desktop ? <div className="screen-view-desktop" id="screen-desktop-panel" role="tabpanel" aria-labelledby={`screen-desktop-${desktops.indexOf(desktop)}`}>
+      <div key={desktop.key} className="screen-view-tabs screen-view-browser-tabs" role="tablist" aria-label="Browser tabs" onKeyDown={handleTabKeys}>
+        {desktop.tabs.map((item, index) => <button key={item.id} id={`screen-tab-${index}`} role="tab" aria-selected={item === tab}
+          tabIndex={item === tab ? 0 : -1} aria-controls="screen-tab-panel" title={item.title}
+          onClick={() => setSelectedTabs((previous) => new Map(previous).set(desktop.desktop, item.id))}>
+          <SiteIcon tab={item} size="small"/><span>{item.title}</span>
+        </button>)}
+      </div>
+      <div className="screen-view-content" id="screen-tab-panel" role="tabpanel" aria-labelledby={tab && `screen-tab-${desktop.tabs.indexOf(tab)}`}>
+        {tab?.thumbnail ? <button className="screen-view-image" onClick={close} aria-label={`Close screenshot of ${tab.title}`}>
+          <img src={tab.thumbnail} alt={`Screenshot of ${tab.title}`} draggable={false}/>
+        </button> : <p className="screen-view-empty" role="status">No screenshot captured</p>}
+      </div>
+    </div> : <p className="screen-view-empty" role="status">No tabs recorded</p>}
+  </dialog>;
+}
+
+function TabDetail({ tab, session, now, onClose, onSelect, isLive, onFocus, onScreen, onCapture, onFreeze, onUnfreeze, onCloseTab }: { tab: BrowserTab; session: Session; now: number; onClose: () => void; onSelect: (id: string) => void; isLive: boolean; onFocus: () => void; onScreen: () => void; onCapture: () => void; onFreeze: () => void; onUnfreeze: () => void; onCloseTab: () => void }) {
   const [busy, setBusy] = useState(false);
   const opener = session.tabs.find((item) => item.id === tab.openerId);
   const children = session.tabs.filter((item) => item.openerId === tab.id);
   const index = session.tabs.indexOf(tab);
   return <aside className="tab-detail"><div className="detail-heading"><span>Tab details <b>#{String(index + 1).padStart(2, '0')}</b></span><div><button className="icon-button" title="Previous tab" aria-label="Previous tab" disabled={index === 0} onClick={() => onSelect(session.tabs[index - 1].id)}><ChevronLeft size={15}/></button><button className="icon-button" title="Next tab" aria-label="Next tab" disabled={index === session.tabs.length - 1} onClick={() => onSelect(session.tabs[index + 1].id)}><ChevronRight size={15}/></button><button className="icon-button" aria-label="Close tab details" onClick={onClose}><X size={16}/></button></div></div><div className="detail-body">
-     <div className="detail-preview">{tab.thumbnail ? <img src={tab.thumbnail} alt={`Preview of ${tab.title}`}/> : <div className="no-preview"><Globe2 size={32}/><span>{tab.closedAt ? 'No preview captured' : 'Waiting for a preview'}</span></div>}<span className="preview-badge"><span className={`tiny-dot ${tab.closedAt ? 'gray' : 'green'}`}/>{tab.closedAt ? 'Last snapshot' : tab.frozen ? 'Frozen snapshot' : 'Latest snapshot'}</span>{isLive && !tab.closedAt && !tab.frozen && <button disabled={busy} aria-label="Refresh thumbnail" title="Refresh thumbnail" onClick={async () => { setBusy(true); try { await onCapture(); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'spinning' : ''}/></button>}</div>
+     <div className="detail-preview">
+       {tab.thumbnail ? <button className="preview-image" onClick={onScreen} aria-haspopup="dialog" aria-label={`Open screenshot of ${tab.title}`} title="Open Screen view"><img src={tab.thumbnail} alt=""/></button> : <div className="no-preview"><Globe2 size={32}/><span>{tab.closedAt ? 'No preview captured' : 'Waiting for a preview'}</span></div>}
+       <span className="preview-badge"><span className={`tiny-dot ${tab.closedAt ? 'gray' : 'green'}`}/>{tab.closedAt ? 'Last snapshot' : tab.frozen ? 'Frozen snapshot' : 'Latest snapshot'}</span>
+       {isLive && !tab.closedAt && !tab.frozen && <button className="preview-refresh" disabled={busy} aria-label="Refresh thumbnail" title="Refresh thumbnail" onClick={async () => { setBusy(true); try { await onCapture(); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'spinning' : ''}/></button>}
+     </div>
      <div className="detail-tab-title"><SiteIcon tab={tab}/><div><h3>{tab.title}</h3>{tab.frozen && <span className="detail-group frozen-detail"><span/> Frozen snapshot</span>}{tab.groupTitle && <span className="detail-group" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}><span/> {tab.groupTitle}</span>}</div></div><div className="detail-url" title={tab.originalUrl || tab.url}>{(tab.originalUrl || tab.url).replace(/^https?:\/\//, '')}</div><span className={`status-label ${tab.closedAt && tab.closedAt <= now ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{tab.closedAt ? 'Closed tab' : tab.frozen ? 'Frozen snapshot' : 'Currently open'}</span>
     <div className="detail-metadata"><div><span>Opened at</span><strong>{clock(tab.openedAt)}<span className="seconds">:{String(new Date(tab.openedAt).getSeconds()).padStart(2, '0')}</span></strong></div><div><span>Duration</span><strong>{duration(Math.min(tab.closedAt || now, now) - tab.openedAt)}</strong></div>{tab.closedAt && <div><span>Closed at</span><strong>{clock(tab.closedAt)}</strong></div>}</div>
     <div className="detail-section"><div className="detail-section-label"><GitBranch size={14}/><span>CONNECTIONS</span></div>{opener ? <><p>{tab.openerSource === 'focused-tab' ? 'Inferred from focused tab' : 'Opened from'}</p><button className="related-tab" onClick={() => onSelect(opener.id)}><SiteIcon tab={opener} size="small"/><span>{opener.title}</span><ArrowUpRight size={13}/></button></> : <p className="root-note">No parent tab</p>}{children.length > 0 && <><p>Opened {children.length} {children.length === 1 ? 'tab' : 'tabs'}</p>{children.map((child) => <button className="related-tab" key={child.id} onClick={() => onSelect(child.id)}><SiteIcon tab={child} size="small"/><span>{child.title}</span><ArrowDownToLine size={12}/></button>)}</>}</div>
