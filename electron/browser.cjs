@@ -58,6 +58,10 @@ function escapeHtml(value) {
   return String(value || '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 }
 
+function isFavicon(value) {
+  return typeof value === 'string' && value.length <= 11000 && /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(value);
+}
+
 function browserCandidates(platform = process.platform, env = process.env) {
   const local = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
   const pf = env.PROGRAMFILES || 'C:\\Program Files';
@@ -103,6 +107,7 @@ function upsertTarget(session, info, now = Date.now()) {
   if (info.openerId) { tab.openerId = info.openerId; tab.openerSource = 'cdp'; }
   if (info.windowId) tab.windowId = info.windowId;
   if (info.desktopId) tab.desktopId = info.desktopId;
+  if (info.url && tab.url !== info.url) delete tab.favicon;
   if (info.url && (tab.navigations.length === 0 || tab.url !== info.url)) {
     tab.navigations.push({ url: info.url, title: info.title || info.url, at: now });
   } else if (info.title && tab.navigations.length) {
@@ -690,6 +695,7 @@ class BrowserController extends EventEmitter {
       tab.frozenSlug = frozenEntry.slug;
       tab.originalUrl = frozenEntry.originalUrl;
       tab.title = frozenEntry.title || tab.title;
+      if (isFavicon(frozenEntry.favicon)) tab.favicon = frozenEntry.favicon;
       if (frozenEntry.screenshot) {
         tab.thumbnail = frozenEntry.screenshot;
         tab.thumbnailAt = frozenEntry.updatedAt || frozenEntry.createdAt;
@@ -732,7 +738,7 @@ class BrowserController extends EventEmitter {
 
   frozenPage(entry) {
     const screenshot = typeof entry.screenshot === 'string' && entry.screenshot.startsWith('data:image/') ? entry.screenshot : '';
-    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(entry.title || 'Frozen tab')}</title><style>*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#f5f1ea;color:#2b302f;font-family:Inter,Segoe UI,Arial,sans-serif}body{padding:40px 28px 130px}.shell{max-width:1120px;margin:auto}.eyebrow{font-size:11px;letter-spacing:2px;color:#887968;font-weight:700}.heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin:10px 0 26px}.heading h1{font-size:clamp(22px,4vw,42px);line-height:1.08;letter-spacing:-1.5px;margin:0;max-width:800px}.url{color:#887968;font-size:13px;word-break:break-all;margin-top:10px}.preview{background:#fff;border:1px solid #e2d9cd;border-radius:16px;padding:12px;box-shadow:0 20px 55px #654d3317}.preview img{display:block;width:100%;height:auto;border-radius:9px}.empty{min-height:300px;display:grid;place-items:center;color:#887968}.return{position:fixed;z-index:2;left:50%;bottom:24px;transform:translateX(-50%);border:1px solid #3f554c;background:#314840;color:#f6f4ed;border-radius:999px;padding:15px 24px;font:600 15px Segoe UI,Arial,sans-serif;box-shadow:0 12px 30px #31484042;cursor:pointer}.return:hover{background:#253a33}.return:disabled{opacity:.6;cursor:wait}@media(max-width:600px){body{padding:24px 14px 112px}.heading{display:block}.url{font-size:11px}.return{width:calc(100% - 28px);bottom:14px}}</style></head><body><main class="shell"><div class="eyebrow">TABLINE SNAPSHOT</div><div class="heading"><div><h1>${escapeHtml(entry.title || 'Frozen tab')}</h1><div class="url">${escapeHtml(entry.originalUrl)}</div></div></div><div class="preview">${screenshot ? `<img src="${screenshot}" alt="Screenshot of ${escapeHtml(entry.title || 'the frozen tab')}">` : '<div class="empty">No screenshot was available for this tab.</div>'}</div></main><button class="return" id="return">Return to original page</button><script>const button=document.getElementById('return');button.addEventListener('click',async()=>{button.disabled=true;button.textContent='Returning...';try{const response=await fetch('/unfreeze/${encodeURIComponent(entry.slug)}',{method:'POST'});if(!response.ok)throw new Error('Unable to restore this tab');const result=await response.json();location.href=result.originalUrl}catch(error){button.disabled=false;button.textContent=error.message}});</script></body></html>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(entry.title || 'Frozen tab')}</title>${isFavicon(entry.favicon) ? `<link rel="icon" href="${entry.favicon}">` : ''}<style>*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#f5f1ea;color:#2b302f;font-family:Inter,Segoe UI,Arial,sans-serif}body{padding:40px 28px 130px}.shell{max-width:1120px;margin:auto}.eyebrow{font-size:11px;letter-spacing:2px;color:#887968;font-weight:700}.heading{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;margin:10px 0 26px}.heading h1{font-size:clamp(22px,4vw,42px);line-height:1.08;letter-spacing:-1.5px;margin:0;max-width:800px}.url{color:#887968;font-size:13px;word-break:break-all;margin-top:10px}.preview{background:#fff;border:1px solid #e2d9cd;border-radius:16px;padding:12px;box-shadow:0 20px 55px #654d3317}.preview img{display:block;width:100%;height:auto;border-radius:9px}.empty{min-height:300px;display:grid;place-items:center;color:#887968}.return{position:fixed;z-index:2;left:50%;bottom:24px;transform:translateX(-50%);border:1px solid #3f554c;background:#314840;color:#f6f4ed;border-radius:999px;padding:15px 24px;font:600 15px Segoe UI,Arial,sans-serif;box-shadow:0 12px 30px #31484042;cursor:pointer}.return:hover{background:#253a33}.return:disabled{opacity:.6;cursor:wait}@media(max-width:600px){body{padding:24px 14px 112px}.heading{display:block}.url{font-size:11px}.return{width:calc(100% - 28px);bottom:14px}}</style></head><body><main class="shell"><div class="eyebrow">TABLINE SNAPSHOT</div><div class="heading"><div><h1>${escapeHtml(entry.title || 'Frozen tab')}</h1><div class="url">${escapeHtml(entry.originalUrl)}</div></div></div><div class="preview">${screenshot ? `<img src="${screenshot}" alt="Screenshot of ${escapeHtml(entry.title || 'the frozen tab')}">` : '<div class="empty">No screenshot was available for this tab.</div>'}</div></main><button class="return" id="return">Return to original page</button><script>const button=document.getElementById('return');button.addEventListener('click',async()=>{button.disabled=true;button.textContent='Returning...';try{const response=await fetch('/unfreeze/${encodeURIComponent(entry.slug)}',{method:'POST'});if(!response.ok)throw new Error('Unable to restore this tab');const result=await response.json();location.href=result.originalUrl}catch(error){button.disabled=false;button.textContent=error.message}});</script></body></html>`;
   }
 
   async startGroupBridge() {
@@ -789,6 +795,8 @@ class BrowserController extends EventEmitter {
         } else if (request.url === '/tab-groups') {
           this.onTabSnapshot(message);
           response.writeHead(204, headers); response.end();
+        } else if (request.url === '/tab-favicons') {
+          sendJson(response, 200, this.onTabFavicons(message.icons));
         } else if (request.url === '/extension/status') {
           sendJson(response, 200, this.freezerStatus(message));
         } else if (request.url === '/extension/freezing-settings') {
@@ -881,6 +889,24 @@ class BrowserController extends EventEmitter {
     const focusedWindowId = Number.isInteger(message.focusedWindowId) ? resolveWindowId(message.focusedWindowId) : null;
     this.lastCompanionSnapshotAt = Date.now();
     this.recordActivity(windows, focusedWindowId);
+  }
+
+  onTabFavicons(icons) {
+    const acknowledged = [];
+    if (!this.session || !Array.isArray(icons)) return { acknowledged };
+    let changed = false;
+    for (const icon of icons.slice(0, 24)) {
+      if (!icon?.targetId || !isFavicon(icon.favicon)) continue;
+      const tab = this.session.tabs.find((item) => item.id === icon.targetId && !item.closedAt);
+      if (!tab || tab.frozen || tab.url !== icon.url || !freezableUrl(tab.url, this.bridgeOrigin())) continue;
+      if (tab.favicon !== icon.favicon) {
+        tab.favicon = icon.favicon;
+        changed = true;
+      }
+      acknowledged.push(tab.id);
+    }
+    if (changed) this.publish();
+    return { acknowledged };
   }
 
   recordActivity(windows, focusedWindowId) {
@@ -993,8 +1019,10 @@ class BrowserController extends EventEmitter {
   async freezeTab(tabInfo, options = {}) {
     if (!this.freezingEnabled()) throw new Error('Freezing is disabled. Enable it in the Tabline extension to freeze tabs.');
     if (this.status !== 'live' || !this.session) throw new Error('Start a browser session before freezing tabs.');
+    const session = this.session;
     const tab = this.tabForExtensionInfo(tabInfo);
     if (!tab || tab.closedAt) throw new Error('This tab is no longer open.');
+    const url = tab.url;
     const currentEntry = this.entryForTab(tab);
     if (currentEntry && currentEntry.active && tab.url === this.freezerUrl(currentEntry.slug)) return { tabId: tab.extensionTabId, targetId: tab.id, shortUrl: this.freezerUrl(currentEntry.slug), slug: currentEntry.slug, frozen: true };
     const originalUrl = currentEntry?.originalUrl || tab.originalUrl || tab.url;
@@ -1004,6 +1032,7 @@ class BrowserController extends EventEmitter {
     this.captureTimers.delete(tab.id);
     const screenshot = options.capture === false ? tab.thumbnail || null : await this.capture(tab.id).catch(() => tab.thumbnail || null);
     if (!this.freezingEnabled()) throw new Error('Freezing is disabled.');
+    if (tab.closedAt || this.session !== session || this.status !== 'live' || tab.url !== url) throw new Error('This tab changed while its screenshot was being captured.');
     let entry = currentEntry || this.freezer.entries.find((item) => !item.active && item.targetId === tab.id && item.originalUrl === originalUrl);
     if (!entry) {
       let slug;
@@ -1020,6 +1049,7 @@ class BrowserController extends EventEmitter {
       entry.extensionWindowId = tab.extensionWindowId ?? entry.extensionWindowId ?? null;
       entry.active = true;
     }
+    if (isFavicon(tab.favicon)) entry.favicon = tab.favicon;
     this.persistFreezer();
     this.publish();
     return { tabId: tab.extensionTabId, targetId: tab.id, shortUrl: this.freezerUrl(entry.slug), slug: entry.slug, frozen: true };
@@ -1087,20 +1117,39 @@ class BrowserController extends EventEmitter {
 
   async freezeAllTabs(tabInfos = [], exclude = null) {
     if (!this.freezingEnabled()) throw new Error('Freezing is disabled. Enable it in the Tabline extension to freeze tabs.');
+    if (this.status !== 'live' || !this.session) throw new Error('Start a browser session before freezing tabs.');
     if (this.session?.connectionMode === 'attached') throw new Error('Tab freezing is available in sessions launched by Tabline.');
-    const infos = tabInfos.length ? tabInfos : (this.session?.tabs || []).filter((tab) => !tab.closedAt).map((tab) => ({ targetId: tab.id, tabId: tab.extensionTabId, windowId: tab.extensionWindowId, url: tab.url, title: tab.title }));
-    const excludedTargetId = exclude?.targetId;
-    const excludedTabId = exclude?.tabId;
-    const excludedWindowId = exclude?.windowId;
-    const filteredInfos = infos.filter((info) => info.targetId !== excludedTargetId && !(Number.isInteger(excludedTabId) && info.tabId === excludedTabId && info.windowId === excludedWindowId));
+    if (this.bulkFreezing) throw new Error('Tabline is already freezing other tabs.');
+    const session = this.session;
+    const infos = tabInfos.length ? tabInfos : session.tabs.filter((tab) => !tab.closedAt).map((tab) => ({ targetId: tab.id, tabId: tab.extensionTabId, windowId: tab.extensionWindowId, url: tab.url, title: tab.title }));
+    const excludedTab = exclude && this.tabForExtensionInfo(exclude);
+    const filteredInfos = infos.filter((info) => !(exclude?.targetId && info.targetId === exclude.targetId) &&
+      !(Number.isInteger(exclude?.tabId) && info.tabId === exclude.tabId && info.windowId === exclude.windowId));
     const items = [];
     const skipped = [];
-    for (const info of filteredInfos) {
-      try {
-        const result = await this.freezeTab(info);
-        if (result.shortUrl) items.push(result);
-        else skipped.push({ tabId: result.tabId, reason: result.skipped || 'Skipped' });
-      } catch (error) { skipped.push({ tabId: info.tabId, reason: error.message }); }
+    this.bulkFreezing = true;
+    try {
+      for (const info of filteredInfos) {
+        if (this.session !== session || this.status !== 'live') break;
+        try {
+          const tab = this.tabForExtensionInfo(info);
+          if (!tab || tab.closedAt) throw new Error('This tab is no longer open.');
+          if (tab === excludedTab) continue;
+          if (info.url && tab.url !== info.url) throw new Error('This tab changed before it could be frozen.');
+          const result = await this.freezeTab({ targetId: tab.id });
+          if (!result.shortUrl) {
+            skipped.push({ tabId: result.tabId, reason: result.skipped || 'Skipped' });
+            continue;
+          }
+          if (tab.url !== result.shortUrl) {
+            try { await this.navigateTab(result.targetId, result.shortUrl); }
+            catch (error) { this.unfreezeSlug(result.slug); throw error; }
+          }
+          items.push(result);
+        } catch (error) { skipped.push({ tabId: info.tabId, reason: error.message }); }
+      }
+    } finally {
+      this.bulkFreezing = false;
     }
     return { items, skipped, windows: new Set(filteredInfos.map((info) => info.windowId).filter((id) => id !== undefined)).size };
   }
@@ -1110,14 +1159,15 @@ class BrowserController extends EventEmitter {
     let sessionId;
     try {
       ({ sessionId } = await this.client.send('Target.attachToTarget', { targetId: id, flatten: true }));
-      await this.client.send('Page.navigate', { url }, sessionId);
+      const navigation = await this.client.send('Page.navigate', { url }, sessionId);
+      if (navigation?.errorText) throw new Error(navigation.errorText);
     } finally {
       if (sessionId) await this.client.send('Target.detachFromTarget', { sessionId }).catch(() => {});
     }
   }
 
   async checkInactiveTabs() {
-    if (this.session?.mirror || this.mirrorRoom || this.inactivityBusy || this.status !== 'live' || !this.session || !this.freezingEnabled()) return;
+    if (this.session?.mirror || this.mirrorRoom || this.inactivityBusy || this.bulkFreezing || this.status !== 'live' || !this.session || !this.freezingEnabled()) return;
     this.inactivityBusy = true;
     try {
       const now = Date.now();
@@ -1402,4 +1452,4 @@ class BrowserController extends EventEmitter {
   }
 }
 
-module.exports = { BrowserController, browserCandidates, buildRestorePlan, copyBrowserDataDir, detectBrowsers, validStartUrl, upsertTarget };
+module.exports = { BrowserController, browserCandidates, buildRestorePlan, copyBrowserDataDir, detectBrowsers, isFavicon, validStartUrl, upsertTarget };

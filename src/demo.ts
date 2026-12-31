@@ -27,15 +27,16 @@ export function makeDemo(): Session {
       [17, 'linear'], [21, 'vercel'], [24, 'github'], [27, 'react'],
     ].map(([minute, id]) => ({
       at: start + Number(minute) * 60000,
-      focusedWindowId: id === 'vercel' ? '2' : '1',
+      focusedWindowId: id === 'vercel' ? '2' : id === 'figma' ? '3' : '1',
       windows: [
-        { windowId: '1', tabId: id === 'vercel' ? 'linear' : String(id) },
+        { windowId: '1', tabId: id === 'vercel' ? 'linear' : id === 'figma' ? 'react' : String(id) },
         ...(Number(minute) >= 21 ? [{ windowId: '2', tabId: 'vercel' }] : []),
+        ...(Number(minute) >= 10 && Number(minute) < 25 ? [{ windowId: '3', tabId: 'figma' }] : []),
       ],
     })),
     tabs: entries.map(([id, title, url, opened, closed, openerId, accent, dark]) => {
-      const windowId = id === 'vercel' ? '2' : '1';
-      const desktopId = windowId;
+      const windowId = id === 'vercel' ? '2' : id === 'figma' ? '3' : '1';
+      const desktopId = id === 'vercel' ? '2' : '1';
       const openedAt = start + opened * 60000;
       return {
         id, title, url, openedAt, closedAt: closed === null ? null : start + closed * 60000,

@@ -187,6 +187,7 @@ kbd { font-size: 11px; line-height: 15px; min-width: 17px; padding: 0 3px; borde
 .tab-bar:enabled:hover { filter: brightness(1.22); }
 .site-icon { display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; font-weight: bold; color: #8ab8ff; }
 .site-icon svg { width: 16px; height: 16px; }
+.site-icon img { display: block; width: 16px; height: 16px; object-fit: contain; }
 .site-icon.cyan { color: #64d8ff; font-size: 18px; line-height: 1; }
 .site-icon.purple, .site-icon.slate { color: #f0effa; }
 .site-icon.violet { color: #a69dff; }
@@ -342,17 +343,21 @@ kbd { font-size: 11px; line-height: 15px; min-width: 17px; padding: 0 3px; borde
   position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none;
   margin: 0; padding: 0; border: 0; overflow: hidden; background: #000;
 }
-.screen-view[open], .screen-view-desktop { display: flex; flex-direction: column; }
+.screen-view[open], .screen-view-desktop, .screen-view-window { display: flex; flex-direction: column; }
 .screen-view-toolbar { display: flex; align-items: center; flex: none; padding-right: 6px; background: var(--raised); border-bottom: 1px solid var(--border); }
 .screen-view-tabs { display: flex; flex: none; min-width: 0; overflow-x: auto; }
-.screen-view-toolbar .screen-view-tabs, .screen-view-desktop, .screen-view-content { flex: 1; min-height: 0; }
+.screen-view-toolbar .screen-view-tabs, .screen-view-desktop, .screen-view-window, .screen-view-content { flex: 1; min-height: 0; }
 .screen-view-tabs button { flex: none; height: 34px; padding: 0 12px; border-right: 1px solid var(--border); color: var(--muted); }
 .screen-view-tabs button[aria-selected="true"] { color: var(--lime); background: var(--accent-bg); box-shadow: inset 0 -2px var(--lime); }
-.screen-view-browser-tabs { background: var(--panel); border-bottom: 1px solid var(--border); }
-.screen-view-browser-tabs button span:last-child { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
+.screen-view-windows, .screen-view-browser-tabs { background: var(--panel); border-bottom: 1px solid var(--border); }
+.screen-view-windows button { height: 29px; }
+.screen-view-browser-tabs button {
+  justify-content: flex-start; min-width: 0; max-width: clamp(42px, calc(100% / var(--screen-tab-count)), 28ch); padding: 0 8px;
+}
+.screen-view-tab-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .screen-view-image { display: block; width: 100%; height: 100%; cursor: zoom-out; }
 .screen-view-image:enabled:hover:not(.tab-bar) { background: transparent; }
-.screen-view img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.screen-view-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .screen-view-empty { display: grid; height: 100%; place-items: center; color: var(--muted); }
 
 .modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: #06090bbb; }

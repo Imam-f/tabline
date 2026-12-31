@@ -40,8 +40,10 @@ function siteColor(tab: BrowserTab) {
   return 'blue';
 }
 function SiteIcon({ tab, size = '' }: { tab: BrowserTab; size?: string }) {
+  const className = `site-icon ${siteColor(tab)} ${size}`;
+  if (tab.favicon) return <span className={className}><img src={tab.favicon} alt=""/></span>;
   const host = domain(tab.originalUrl || tab.url);
-  return <span className={`site-icon ${siteColor(tab)} ${size}`}>
+  return <span className={className}>
     {host.includes('react') ? <span className="react-symbol">⚛</span> : host.includes('github') ? <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.26-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03A9.6 9.6 0 0 1 12 7c.85 0 1.71.11 2.51.34 1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.39.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.58c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg> : host.includes('vercel') ? <span>▲</span> : host.includes('linear') ? <span className="linear-symbol">◒</span> : host.includes('figma') ? <span className="figma-symbol">F</span> : host.includes('google') ? <span className="google-symbol">G</span> : <Globe2 size={16} />}
   </span>;
 }
@@ -904,17 +906,26 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
 function ScreenView({ tabs, initialTabId, onClose }: { tabs: BrowserTab[]; initialTabId: string; onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const desktops = useMemo(() => groupTabsByDesktop(tabs), [tabs]);
-  const [desktopId, setDesktopId] = useState(() => desktops.find((desktop) => desktop.tabs.some((tab) => tab.id === initialTabId))?.desktop);
-  const [selectedTabs, setSelectedTabs] = useState(() => new Map(desktopId === undefined ? [] : [[desktopId, initialTabId]]));
+  const [initialSelection] = useState(() => {
+    const desktop = desktops.find((group) => group.tabs.some((tab) => tab.id === initialTabId));
+    const browserWindow = desktop?.windows.find((group) => group.tabs.some((tab) => tab.id === initialTabId));
+    return { desktopId: desktop?.desktop, windowKey: browserWindow?.key };
+  });
+  const [desktopId, setDesktopId] = useState(initialSelection.desktopId);
+  const [selectedWindows, setSelectedWindows] = useState(() => new Map(initialSelection.desktopId && initialSelection.windowKey ? [[initialSelection.desktopId, initialSelection.windowKey]] : []));
+  const [selectedTabs, setSelectedTabs] = useState(() => new Map(initialSelection.windowKey ? [[initialSelection.windowKey, initialTabId]] : []));
   const desktop = desktops.find((group) => group.desktop === desktopId) ?? desktops[0];
-  const tab = desktop && (desktop.tabs.find((item) => item.id === selectedTabs.get(desktop.desktop))
-    ?? desktop.tabs.find((item) => item.thumbnail) ?? desktop.tabs[0]);
+  const browserWindow = desktop && (desktop.windows.find((group) => group.key === selectedWindows.get(desktop.desktop))
+    ?? desktop.windows.find((group) => group.tabs.some((item) => item.thumbnail)) ?? desktop.windows[0]);
+  const windowTabs = [...(browserWindow?.tabs ?? [])].sort((a, b) => (a.tabIndex ?? Infinity) - (b.tabIndex ?? Infinity) || a.openedAt - b.openedAt);
+  const tab = windowTabs.find((item) => item.id === selectedTabs.get(browserWindow?.key ?? ''))
+    ?? windowTabs.find((item) => item.thumbnail) ?? windowTabs[0];
   useLayoutEffect(() => { dialogRef.current?.showModal(); }, []);
   useLayoutEffect(() => {
     dialogRef.current?.querySelectorAll('[role="tab"][aria-selected="true"]').forEach((button) => {
       button.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
-  }, [desktop?.desktop, tab?.id]);
+  }, [desktop?.desktop, browserWindow?.key, tab?.id]);
 
   function close() {
     dialogRef.current?.close();
@@ -949,18 +960,28 @@ function ScreenView({ tabs, initialTabId, onClose }: { tabs: BrowserTab[]; initi
       <button className="icon-button" onClick={close} aria-label="Close Screen view" title="Close Screen view (Esc)"><X size={17}/></button>
     </div>
     {desktop ? <div className="screen-view-desktop" id="screen-desktop-panel" role="tabpanel" aria-labelledby={`screen-desktop-${desktops.indexOf(desktop)}`}>
-      <div key={desktop.key} className="screen-view-tabs screen-view-browser-tabs" role="tablist" aria-label="Browser tabs" onKeyDown={handleTabKeys}>
-        {desktop.tabs.map((item, index) => <button key={item.id} id={`screen-tab-${index}`} role="tab" aria-selected={item === tab}
-          tabIndex={item === tab ? 0 : -1} aria-controls="screen-tab-panel" title={item.title}
-          onClick={() => setSelectedTabs((previous) => new Map(previous).set(desktop.desktop, item.id))}>
-          <SiteIcon tab={item} size="small"/><span>{item.title}</span>
+      <div key={desktop.key} className="screen-view-tabs screen-view-windows" role="tablist" aria-label="Windows" onKeyDown={handleTabKeys}>
+        {desktop.windows.map((group, index) => <button key={group.key} id={`screen-window-${index}`} role="tab" aria-selected={group === browserWindow}
+          tabIndex={group === browserWindow ? 0 : -1} aria-controls="screen-window-panel" title={group.window === 'unknown' ? undefined : `Window ID ${group.window}`}
+          onClick={() => setSelectedWindows((previous) => new Map(previous).set(desktop.desktop, group.key))}>
+          <Layers3 size={14}/>{group.window === 'unknown' ? 'Window unknown' : `Window ${index + 1}`}
         </button>)}
       </div>
-      <div className="screen-view-content" id="screen-tab-panel" role="tabpanel" aria-labelledby={tab && `screen-tab-${desktop.tabs.indexOf(tab)}`}>
-        {tab?.thumbnail ? <button className="screen-view-image" onClick={close} aria-label={`Close screenshot of ${tab.title}`}>
-          <img src={tab.thumbnail} alt={`Screenshot of ${tab.title}`} draggable={false}/>
-        </button> : <p className="screen-view-empty" role="status">No screenshot captured</p>}
-      </div>
+      {browserWindow && <div className="screen-view-window" id="screen-window-panel" role="tabpanel" aria-labelledby={`screen-window-${desktop.windows.indexOf(browserWindow)}`}>
+        <div key={browserWindow.key} className="screen-view-tabs screen-view-browser-tabs" role="tablist" aria-label="Browser tabs" onKeyDown={handleTabKeys}
+          style={{ '--screen-tab-count': windowTabs.length } as React.CSSProperties}>
+          {windowTabs.map((item, index) => <button key={item.id} id={`screen-tab-${index}`} role="tab" aria-selected={item === tab}
+            tabIndex={item === tab ? 0 : -1} aria-controls="screen-tab-panel" title={item.title}
+            onClick={() => setSelectedTabs((previous) => new Map(previous).set(browserWindow.key, item.id))}>
+            <SiteIcon tab={item} size="small"/><span className="screen-view-tab-title">{item.title}</span>
+          </button>)}
+        </div>
+        <div className="screen-view-content" id="screen-tab-panel" role="tabpanel" aria-labelledby={tab && `screen-tab-${windowTabs.indexOf(tab)}`}>
+          {tab?.thumbnail ? <button className="screen-view-image" onClick={close} aria-label={`Close screenshot of ${tab.title}`}>
+            <img src={tab.thumbnail} alt={`Screenshot of ${tab.title}`} draggable={false}/>
+          </button> : <p className="screen-view-empty" role="status">No screenshot captured</p>}
+        </div>
+      </div>}
     </div> : <p className="screen-view-empty" role="status">No tabs recorded</p>}
   </dialog>;
 }

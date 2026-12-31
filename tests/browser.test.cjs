@@ -315,6 +315,8 @@ test('freeze all skips a persistent whitelist across browser windows', async () 
     { id: 'two', title: 'Two', url: 'https://two.example', closedAt: null, extensionTabId: 2, extensionWindowId: 20, thumbnail: null },
   ] };
   controller.capture = async (id) => { const tab = controller.session.tabs.find((item) => item.id === id); tab.thumbnail = 'data:image/jpeg;base64,eA=='; return tab.thumbnail; };
+  const navigations = [];
+  controller.navigateTab = async (id, url) => { navigations.push({ id, url }); };
   controller.setWhitelist({ targetId: 'two' }, true);
   const result = await controller.freezeAllTabs([
     { targetId: 'one', tabId: 1, windowId: 10, url: 'https://one.example', title: 'One' },
@@ -322,6 +324,7 @@ test('freeze all skips a persistent whitelist across browser windows', async () 
   ]);
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].tabId, 1);
+  assert.deepEqual(navigations, [{ id: 'one', url: result.items[0].shortUrl }]);
   assert.match(result.skipped[0].reason, /whitelisted/);
   assert.equal(result.windows, 2);
   const reloaded = new BrowserController(controller.dataDir);
@@ -337,13 +340,30 @@ test('freeze all can exclude the active tab', async () => {
     { id: 'other', title: 'Other', url: 'https://other.example', closedAt: null, extensionTabId: 2, extensionWindowId: 20, thumbnail: null },
   ] };
   controller.capture = async (id) => { const tab = controller.session.tabs.find((item) => item.id === id); tab.thumbnail = 'data:image/jpeg;base64,eA=='; return tab.thumbnail; };
+  controller.navigateTab = async (id) => { assert.equal(id, 'other'); };
   const result = await controller.freezeAllTabs([
-    { targetId: 'current', tabId: 1, windowId: 10, url: 'https://current.example', title: 'Current' },
-    { targetId: 'other', tabId: 2, windowId: 20, url: 'https://other.example', title: 'Other' },
-  ], { targetId: 'current', tabId: 1, windowId: 10 });
+    { tabId: 1, windowId: 10, url: 'https://current.example', title: 'Current' },
+    { tabId: 2, windowId: 20, url: 'https://other.example', title: 'Other' },
+  ], { tabId: 1, windowId: 10 });
   assert.deepEqual(result.items.map((item) => item.targetId), ['other']);
   assert.equal(result.windows, 1);
   assert.equal(controller.freezer.entries.some((entry) => entry.originalUrl === 'https://current.example'), false);
+  clearTimeout(controller.persistTimer);
+});
+
+test('freeze all continues after a tab cannot navigate to its snapshot', async () => {
+  const controller = new BrowserController(require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'tabline-freezer-failure-')));
+  controller.status = 'live';
+  controller.session = { tabs: [
+    { id: 'closed', url: 'https://closed.example', extensionTabId: 1 },
+    { id: 'open', url: 'https://open.example', extensionTabId: 2 },
+  ] };
+  controller.capture = async () => 'data:image/jpeg;base64,eA==';
+  controller.navigateTab = async (id) => { if (id === 'closed') throw new Error('Tab closed'); };
+  const result = await controller.freezeAllTabs();
+  assert.deepEqual(result.items.map((item) => item.targetId), ['open']);
+  assert.deepEqual(result.skipped, [{ tabId: 1, reason: 'Tab closed' }]);
+  assert.deepEqual(controller.freezer.entries.filter((entry) => entry.active).map((entry) => entry.targetId), ['open']);
   clearTimeout(controller.persistTimer);
 });
 

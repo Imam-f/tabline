@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const popup = fs.readFileSync(path.join(__dirname, '../electron/tabline-extension/popup.js'), 'utf8');
 
-async function openPopup(saved, { connected = false, debuggerUnavailable = false, noTab = false } = {}) {
+async function openPopup(saved, { connected = false, debuggerUnavailable = false, noTab = false, freezeAll = null } = {}) {
   const elements = Object.fromEntries(['disable-freezing', 'title', 'url', 'status', 'freeze', 'return', 'whitelist', 'close', 'freeze-all', 'error', 'reconnect'].map((id) => [id, {
     id,
     disabled: id === 'disable-freezing', checked: false, hidden: true, textContent: '', listeners: {},
@@ -20,12 +20,16 @@ async function openPopup(saved, { connected = false, debuggerUnavailable = false
     chrome: {
       runtime: {},
       storage: { local: { get: async () => ({ ...saved }), set: async (value) => Object.assign(saved, value) } },
-      tabs: { query(_query, callback) { callback(noTab ? [] : [{ id: 1, windowId: 1, title: 'Example', url: 'https://example.com' }]); } },
+      tabs: { query(query, callback) {
+        const current = { id: 1, windowId: 1, title: 'Example', url: 'https://example.com' };
+        callback(noTab ? [] : !query.active && freezeAll ? [current, { id: 2, windowId: 2, title: 'Other', url: 'https://other.example' }] : [current]);
+      } },
       debugger: { getTargets(callback) { if (debuggerUnavailable) throw new Error('Debugger is unavailable'); callback([{ tabId: 1, targetId: 'target' }]); } },
     },
     fetch: async (url, options) => {
       calls.push({ url, body: JSON.parse(options.body) });
       if (!connected) throw new Error('Tabline is offline');
+      if (url.endsWith('/extension/freeze-all') && freezeAll) return freezeAll(options);
       const status = { freezable: true, frozen: false, whitelisted: false, freezingEnabled: true };
       return { ok: true, json: async () => status };
     },
@@ -53,6 +57,25 @@ test('freezing checkbox stays usable offline, saves the preference and restores 
   const reopened = await openPopup(saved);
   assert.equal(reopened.elements['disable-freezing'].checked, true);
   assert.equal(reopened.elements['disable-freezing'].disabled, false);
+});
+
+test('freeze all waits for Tabline to navigate other tabs, even without debugger targets', async () => {
+  let complete;
+  const { elements, calls } = await openPopup({}, {
+    connected: true, debuggerUnavailable: true,
+    freezeAll: ({ signal }) => {
+      assert.equal(signal, undefined, 'The short status timeout must not abort a batch');
+      return new Promise((resolve) => { complete = () => resolve({ ok: true, json: async () => ({ items: [{ tabId: 2, shortUrl: 'http://127.0.0.1:17637/s/test' }] }) }); });
+    },
+  });
+  const click = elements['freeze-all'].listeners.click();
+  await new Promise(setImmediate);
+  assert.match(elements.status.textContent, /Freezing other tabs/);
+  assert.deepEqual(calls.at(-1).body, { tabs: [{ tabId: 2, windowId: 2, title: 'Other', url: 'https://other.example' }], exclude: { tabId: 1, windowId: 1, title: 'Example', url: 'https://example.com' } });
+  complete();
+  await click;
+  assert.equal(elements.status.textContent, 'Froze 1 other tab.');
+  assert.equal(elements['freeze-all'].disabled, false);
 });
 
 test('retry connection discovers the current session port and clears the disconnected state', async () => {

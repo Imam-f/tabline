@@ -4,6 +4,9 @@ let restoring = false;
 let snapshotSequence = 0;
 const snapshotSource = crypto.randomUUID();
 let syncingFreezing = false;
+let syncingFavicons = false;
+let faviconOrigin;
+const sentFavicons = new Map();
 
 async function refreshBridge() {
   try {
@@ -106,6 +109,41 @@ function queryWindows() {
   return new Promise((resolve) => chrome.windows.getAll({ populate: false }, (windows) => resolve(windows || [])));
 }
 
+async function sendFavicons(tabs, targets) {
+  if (syncingFavicons || !chrome.runtime.getURL) return;
+  syncingFavicons = true;
+  try {
+    const origin = bridgeOrigin;
+    if (faviconOrigin !== origin) {
+      sentFavicons.clear();
+      faviconOrigin = origin;
+    }
+    const openIds = new Set(tabs.map((tab) => tab.id));
+    for (const id of sentFavicons.keys()) if (!openIds.has(id)) sentFavicons.delete(id);
+    const pending = tabs.filter((tab) => targets.has(tab.id) && /^https?:\/\//.test(tab.url || '') &&
+      !tab.url.startsWith(`${origin}/`) && tab.favIconUrl && sentFavicons.get(tab.id) !== `${tab.url}\n${tab.favIconUrl}`).slice(0, 24);
+    const icons = (await Promise.all(pending.map(async (tab) => {
+      const key = `${tab.url}\n${tab.favIconUrl}`;
+      try {
+        const iconUrl = new URL(chrome.runtime.getURL('_favicon/'));
+        iconUrl.searchParams.set('pageUrl', tab.url);
+        iconUrl.searchParams.set('size', '32');
+        const response = await fetch(iconUrl.href, { signal: AbortSignal.timeout(2000) });
+        if (!response.ok) return null;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length > 8192 || !bytes.length) { sentFavicons.set(tab.id, key); return null; }
+        return { tabId: tab.id, targetId: targets.get(tab.id), url: tab.url, key, favicon: `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}` };
+      } catch { return null; }
+    }))).filter(Boolean);
+    if (!icons.length) return;
+    const response = await fetch(`${origin}/tab-favicons`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ icons: icons.map(({ key, ...icon }) => icon) }), signal: AbortSignal.timeout(2500) });
+    if (!response.ok) return;
+    const { acknowledged } = await response.json();
+    for (const icon of icons) if (acknowledged.includes(icon.targetId)) sentFavicons.set(icon.tabId, icon.key);
+  } catch {} finally { syncingFavicons = false; }
+}
+
 async function sendSnapshot(tabIds = null) {
   if (!bridgeUrl) return;
   const sequence = ++snapshotSequence;
@@ -128,6 +166,7 @@ async function sendSnapshot(tabIds = null) {
     }
   }
   await fetch(bridgeUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mirrorProtocol: 2, tabs: payload, focusedWindowId: [...focusedWindows][0] ?? null, sequence, source: snapshotSource }) }).catch(() => {});
+  void sendFavicons(tabs, targets);
 }
 
 function callChrome(method, ...args) {
@@ -336,7 +375,10 @@ chrome.tabs.onCreated.addListener(() => sendSnapshot());
 chrome.tabs.onRemoved.addListener(() => sendSnapshot());
 chrome.tabs.onAttached.addListener(() => sendSnapshot());
 chrome.tabs.onDetached.addListener(() => sendSnapshot());
-chrome.tabs.onUpdated.addListener(() => sendSnapshot());
+chrome.tabs.onUpdated.addListener((id, change) => {
+  if (change?.url) sentFavicons.delete(id);
+  sendSnapshot();
+});
 chrome.tabs.onActivated.addListener(() => sendSnapshot());
 chrome.tabs.onHighlighted.addListener(() => sendSnapshot());
 chrome.windows.onFocusChanged.addListener(() => sendSnapshot());

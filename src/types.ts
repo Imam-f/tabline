@@ -25,6 +25,7 @@ export interface BrowserTab {
   frozen?: boolean;
   frozenSlug?: string | null;
   originalUrl?: string | null;
+  favicon?: string | null;
   orderHistory?: Array<{ windowId: number | null; index: number; at: number }>;
   groupId: number | null;
   groupTitle: string | null;

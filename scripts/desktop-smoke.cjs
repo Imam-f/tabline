@@ -29,9 +29,14 @@ async function freePort() {
 
 (async () => {
   const dataDir = fs.mkdtempSync(path.join(process.env.TABLINE_TEST_TEMP || os.tmpdir(), 'tabline-desktop-'));
-  const server = http.createServer((_request, response) => {
+  const server = http.createServer((request, response) => {
+    if (request.url === '/icon.svg') {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#138747"/></svg>');
+      return;
+    }
     response.writeHead(200, { 'Content-Type': 'text/html' });
-    response.end('<html><head><title>Desktop integration page</title></head><body style="font:24px system-ui;background:#f3f5e8;padding:60px"><h1>Hello from Tabline</h1></body></html>');
+    response.end('<html><head><title>Desktop integration page</title><link rel="icon" href="/icon.svg" type="image/svg+xml"></head><body style="font:24px system-ui;background:#f3f5e8;padding:60px"><h1>Hello from Tabline</h1></body></html>');
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const env = { ...process.env, TABLINE_SMOKE_DATA: dataDir };
@@ -71,7 +76,7 @@ async function freePort() {
     const screenshot = await evaluate(`document.querySelector('.detail-preview img').src`);
     await evaluate(`document.querySelector('.preview-image').focus(); document.querySelector('.preview-image').click()`);
     await waitFor(() => evaluate(`document.querySelector('.screen-view')?.matches(':modal')`), 'Screen view opens');
-    assert.equal(await evaluate(`document.querySelector('.screen-view img').src`), screenshot);
+    assert.equal(await evaluate(`document.querySelector('.screen-view-image img').src`), screenshot);
     const screenBounds = await evaluate(`(() => {
       const screen = document.querySelector('.screen-view');
       const { width, height } = screen.getBoundingClientRect();
@@ -80,19 +85,34 @@ async function freePort() {
     assert.ok(Math.abs(screenBounds.width - screenBounds.innerWidth) <= 1 && Math.abs(screenBounds.height - screenBounds.innerHeight) <= 1, `screen view fills the window (${JSON.stringify(screenBounds)})`);
     assert.equal(await evaluate(`document.querySelector('#screen-tab-panel').textContent.trim()`), '', 'the screenshot panel shows only the image');
     await evaluate(`document.querySelector('[aria-label="Browser tabs"] [role="tab"]').click()`);
-    await waitFor(() => evaluate(`document.querySelector('.screen-view img').alt.includes('Google')`), 'browser tab switches the screenshot');
-    await evaluate(`document.querySelector('[aria-label="Desktops"] [aria-selected="true"]').focus()`);
+    await waitFor(() => evaluate(`document.querySelector('.screen-view-image img').alt.includes('Google')`), 'browser tab switches the screenshot');
+    assert.ok(await evaluate(`(() => {
+      const strip = document.querySelector('.screen-view-browser-tabs');
+      const tab = strip.querySelector('[role="tab"]');
+      const wide = tab.getBoundingClientRect().width;
+      strip.style.width = '220px';
+      const narrow = tab.getBoundingClientRect().width;
+      strip.style.removeProperty('width');
+      return narrow < wide && narrow >= 42;
+    })()`), 'browser tabs shrink as available space decreases');
+    await evaluate(`document.querySelector('[aria-label="Windows"] [aria-selected="true"]').focus()`);
     await key('ArrowRight');
-    await waitFor(() => evaluate(`document.activeElement.textContent.includes('Desktop 2') && document.querySelector('.screen-view img').alt.includes('Vercel')`), 'keyboard switches to the other desktop and its screenshot');
+    await waitFor(() => evaluate(`document.activeElement.textContent.includes('Window 2') && document.querySelector('.screen-view-image img').alt.includes('Figma')`), 'window tabs show only the selected window’s screenshots');
     assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Browser tabs"] [role="tab"]').length`), 1);
     await key('ArrowLeft');
-    await waitFor(() => evaluate(`document.querySelector('.screen-view img').alt.includes('Google')`), 'returning to a desktop restores its selected browser tab');
+    await waitFor(() => evaluate(`document.querySelector('.screen-view-image img').alt.includes('Google')`), 'returning to a window restores its selected browser tab');
+    await evaluate(`document.querySelector('[aria-label="Desktops"] [aria-selected="true"]').focus()`);
+    await key('ArrowRight');
+    await waitFor(() => evaluate(`document.activeElement.textContent.includes('Desktop 2') && document.querySelector('.screen-view-image img').alt.includes('Vercel')`), 'keyboard switches to the other desktop and its screenshot');
+    assert.equal(await evaluate(`document.querySelectorAll('[aria-label="Browser tabs"] [role="tab"]').length`), 1);
+    await key('ArrowLeft');
+    await waitFor(() => evaluate(`document.querySelector('.screen-view-image img').alt.includes('Google')`), 'returning to a desktop restores its selected window and browser tab');
     await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sessionId);
     await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sessionId);
     await waitFor(() => evaluate(`!document.querySelector('.screen-view') && document.activeElement.matches('.preview-image')`), 'Escape returns to the selected thumbnail');
     await key('s');
     await waitFor(() => evaluate(`document.querySelector('.screen-view')?.matches(':modal')`), 'screen view shortcut');
-    await evaluate(`document.querySelector('.screen-view img').click()`);
+    await evaluate(`document.querySelector('.screen-view-image img').click()`);
     await waitFor(() => evaluate(`!document.querySelector('.screen-view')`), 'click the screenshot to close');
     await key('l');
     await waitFor(() => evaluate(`document.querySelectorAll('.tab-list-row').length === 7`), 'full list including closed tabs');
@@ -136,8 +156,9 @@ async function freePort() {
     await evaluate(`document.querySelector('.tab-bar').click()`);
     await waitFor(() => evaluate(`document.querySelector('.detail-preview img')?.src.startsWith('data:image/jpeg')`), 'real screenshot in detail panel');
     await evaluate(`document.querySelector('.view-switch [aria-haspopup="dialog"]').click()`);
-    await waitFor(() => evaluate(`document.querySelector('.screen-view img')?.src.startsWith('data:image/jpeg')`), 'real screenshot in Screen view');
-    await evaluate(`document.querySelector('.screen-view img').click()`);
+    await waitFor(() => evaluate(`document.querySelector('.screen-view-image img')?.src.startsWith('data:image/jpeg')`), 'real screenshot in Screen view');
+    await waitFor(() => evaluate(`document.querySelector('.screen-view-browser-tabs .site-icon img')?.naturalWidth === 32`), 'real site icon in Screen view');
+    await evaluate(`document.querySelector('.screen-view-image img').click()`);
     await waitFor(() => evaluate(`!document.querySelector('.screen-view')`), 'return to the live timeline');
     await evaluate(`document.querySelector('.stop-button').click()`);
     await waitFor(() => evaluate(`document.querySelector('.modal h2')?.innerText === 'End session?'`), 'end-session dialog');

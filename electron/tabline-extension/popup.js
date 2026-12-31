@@ -30,7 +30,7 @@ async function request(path, body) {
   if (/^http:\/\/127\.0\.0\.1:\d+$/.test(saved.tablineBridgeOrigin || '')) bridge = saved.tablineBridgeOrigin;
   let response;
   try {
-    response = await fetch(`${bridge}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(2500) });
+    response = await fetch(`${bridge}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: path === '/extension/freeze-all' ? undefined : AbortSignal.timeout(2500) });
   } catch {
     const error = new Error('Tabline is not connected. Start Tabline and launch or track this browser session, then retry.');
     error.code = 'TABLINE_OFFLINE';
@@ -140,14 +140,21 @@ $('close').addEventListener('click', async () => {
 $('freeze-all').addEventListener('click', async () => {
   try {
     setBusy(true);
+    $('error').hidden = true;
+    $('status').textContent = 'Freezing other tabs. This may take a while.';
     const allTabs = await tabs({});
-    const allTargets = new Map((await targets()).filter((item) => item.tabId !== undefined).map((item) => [item.tabId, item.targetId]));
+    const allTargets = new Map((await targets().catch(() => [])).filter((item) => item.tabId !== undefined).map((item) => [item.tabId, item.targetId]));
     const remainingTabs = allTabs.filter((tab) => tab.id !== current.id);
+    if (!remainingTabs.length) {
+      $('status').textContent = 'There are no other tabs to freeze.';
+      return;
+    }
     const result = await request('/extension/freeze-all', { tabs: remainingTabs.map((tab) => info(tab, allTargets.get(tab.id))), exclude: info(current, targetId) });
-    for (const item of result.items || []) { const tab = allTabs.find((candidate) => candidate.id === item.tabId); if (tab) await chromeCall(chrome.tabs.update.bind(chrome.tabs), tab.id, { url: item.shortUrl }); }
-    $('status').textContent = `Frozen ${result.items?.length || 0} other tabs across ${result.windows || 0} windows. This tab was left alone.`;
-    setBusy(false);
-  } catch (error) { setBusy(false); showError(error); }
+    const frozen = result.items?.length || 0;
+    const skipped = result.skipped?.length || 0;
+    $('status').textContent = `Froze ${frozen} other ${frozen === 1 ? 'tab' : 'tabs'}.${skipped ? ` Skipped ${skipped}.` : ''}`;
+  } catch (error) { showError(error); }
+  finally { setBusy(false); }
 });
 
 async function initialize() {

@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
+const { isFavicon } = require('./browser.cjs');
 
 const MAX_SESSION_BYTES = 64 * 1024 * 1024;
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -47,6 +48,7 @@ function normalizeImportedSession(value) {
       extensionTabId: nullable(isInteger), extensionWindowId: nullable(isInteger), tabIndex: nullable(isInteger),
       pinned: isBoolean, active: isBoolean, focused: isBoolean, lastActiveAt: nullable(isTime),
       inactiveScreenshotAt: nullable(isTime), frozen: isBoolean, frozenSlug: nullable(isString), originalUrl: nullable(isString),
+      favicon: nullable(isFavicon),
       groupId: nullable(isInteger), groupTitle: nullable(isString), groupColor: nullable(isString), groupCollapsed: isBoolean,
       thumbnail: nullable((image) => isString(image) && image.startsWith('data:image/')), thumbnailAt: nullable(isTime),
     }, ['id', 'title', 'url', 'openedAt']);

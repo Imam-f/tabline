@@ -26,10 +26,9 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', showWindow);
   app.whenReady().then(() => {
-    const extensionPath = app.isPackaged
-      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'tabline-extension')
-      : path.join(__dirname, 'tabline-extension');
-    if (process.platform === 'win32') virtualDesktopResolver = new VirtualDesktopResolver();
+    const externalFilesPath = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron') : __dirname;
+    const extensionPath = path.join(externalFilesPath, 'tabline-extension');
+    if (process.platform === 'win32') virtualDesktopResolver = new VirtualDesktopResolver(path.join(externalFilesPath, 'virtual-desktop.ps1'));
     ioWorker = new IoWorkerClient();
     manager = new SessionManager(path.join(app.getPath('userData'), 'browser-data'), extensionPath, (controller) => {
       if (!virtualDesktopResolver) return;

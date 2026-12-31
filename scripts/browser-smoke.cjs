@@ -25,9 +25,14 @@ const waitFor = async (predicate, label, timeout = 20000) => {
   const controller = new BrowserController(dataDir);
   const attached = new BrowserController(path.join(dataDir, 'attached'));
   const server = http.createServer((request, response) => {
+    if (request.url === '/icon.svg') {
+      response.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      response.end('<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="#138747"/></svg>');
+      return;
+    }
     const name = request.url === '/child' ? 'Child tab' : request.url === '/next' ? 'Next page' : 'Parent tab';
     response.writeHead(200, { 'Content-Type': 'text/html' });
-    response.end(`<html><head><title>${name}</title></head><body style="margin:0;background:#eef3e3;font:24px system-ui;padding:60px"><h1>${name}</h1><p>Tabline real-browser integration fixture.</p><a href="/child" target="_blank" rel="opener">Open child</a></body></html>`);
+    response.end(`<html><head><title>${name}</title><link rel="icon" href="/icon.svg" type="image/svg+xml"></head><body style="margin:0;background:#eef3e3;font:24px system-ui;padding:60px"><h1>${name}</h1><p>Tabline real-browser integration fixture.</p><a href="/child" target="_blank" rel="opener">Open child</a></body></html>`);
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -98,6 +103,25 @@ const waitFor = async (predicate, label, timeout = 20000) => {
     await waitFor(() => parent.url === `${base}/next`, 'navigation');
     assert.ok(parent.navigations.length >= 2, 'navigation history should grow');
     await controller.focusTab(parent.id);
+    if (companion) {
+      const favicon = await waitFor(() => parent.favicon, 'the companion caches the original tab icon');
+      await controller.freezeTabById(parent.id);
+      await waitFor(() => parent.frozen, 'frozen snapshot navigation');
+      assert.equal(parent.favicon, favicon, 'the timeline keeps the cached icon');
+      const { result } = await controller.client.send('Runtime.evaluate', { expression: `
+        (async () => {
+          const image = new Image();
+          image.src = document.querySelector('link[rel="icon"]').href;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          const context = canvas.getContext('2d');
+          context.drawImage(image, 0, 0);
+          return Array.from(context.getImageData(16, 16, 1, 1).data);
+        })()`, returnByValue: true, awaitPromise: true }, sessionId);
+      assert.deepEqual(result.value, [19, 135, 71, 255], 'the frozen page uses the site’s original icon');
+      await controller.unfreezeTabById(parent.id);
+      await waitFor(() => parent.url === `${base}/next`, 'return from frozen snapshot');
+    }
     await controller.closeTab(child.id);
     await controller.closeTab(separateWindowTab.id);
     await waitFor(() => child.closedAt, 'closed-tab timestamp');

@@ -39,7 +39,7 @@
     "appId": "local.tabline.app",
     "productName": "Tabline",
     "files": ["dist/**/*", "electron/**/*", "package.json"],
-    "asarUnpack": ["electron/tabline-extension/**/*"],
+    "asarUnpack": ["electron/tabline-extension/**/*", "electron/virtual-desktop.ps1"],
     "directories": { "output": "release" },
     "win": { "target": "nsis" },
     "mac": { "target": "dmg", "category": "public.app-category.developer-tools" },

@@ -33,7 +33,12 @@ class VirtualDesktopResolver {
   request(action, windowId, processId, bounds, desktopId, fallback) {
     if (process.platform !== 'win32' || !windowId || !processId || !Number.isFinite(bounds?.left) || !Number.isFinite(bounds?.top)) return Promise.resolve(fallback);
     this.start();
-    if (!this.child?.stdin.writable) return Promise.resolve(fallback);
+    const child = this.child;
+    if (!child) return Promise.resolve(fallback);
+    if (!child.stdin.writable) {
+      this.stop(child);
+      return Promise.resolve(fallback);
+    }
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -41,11 +46,8 @@ class VirtualDesktopResolver {
         resolve(fallback);
       }, 10000);
       this.pending.set(id, { action, fallback, resolve, timer });
-      this.child.stdin.write(`${JSON.stringify({ id, action, windowId, processId, bounds, desktopId })}\n`, (error) => {
-        if (!error || !this.pending.has(id)) return;
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve(fallback);
+      child.stdin.write(`${JSON.stringify({ id, action, windowId, processId, bounds, desktopId })}\n`, (error) => {
+        if (error) this.stop(child);
       });
     });
   }
@@ -57,7 +59,10 @@ class VirtualDesktopResolver {
       windowsHide: true,
     });
     this.child = child;
-    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    child.stdin.on('error', () => this.stop(child));
+    const reader = readline.createInterface({ input: child.stdout });
+    reader.on('error', () => this.stop(child));
+    reader.on('line', (line) => {
       let message;
       try { message = JSON.parse(line); } catch { return; }
       const request = this.pending.get(message.id);
@@ -81,15 +86,14 @@ class VirtualDesktopResolver {
     this.pending.clear();
   }
 
+  stop(child) {
+    if (this.child !== child) return;
+    this.onExit(child);
+    child.kill();
+  }
+
   dispose() {
-    const child = this.child;
-    this.child = null;
-    child?.kill();
-    for (const { fallback, resolve, timer } of this.pending.values()) {
-      clearTimeout(timer);
-      resolve(fallback);
-    }
-    this.pending.clear();
+    if (this.child) this.stop(this.child);
   }
 }
 
