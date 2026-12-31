@@ -4,7 +4,7 @@ A local-first Electron app that turns your Helium or Chrome browsing session int
 
 See [GitHub Releases](https://github.com/Imam-f/tabline/releases) for downloads and the changelog.
 
-The current release, **0.1.10**, adds a compact, keyboard-driven workspace and a Screen view for browsing screenshots by desktop and browser tab. Live browser tracking continues when Tabline is hidden in the system tray, and session disk writes run in a background worker.
+The current release, **0.1.11**, adds window tabs and compact browser tabs to Screen view. Frozen tabs keep their original site icons when available, and **Freeze all tabs** keeps working after the popup closes. This release also fixes a Windows installer issue that could crash virtual desktop tracking.
 
 ## Screenshots
 
