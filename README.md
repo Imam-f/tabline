@@ -4,7 +4,7 @@ A local-first Electron app that turns your Helium or Chrome browsing session int
 
 See [GitHub Releases](https://github.com/Imam-f/tabline/releases) for downloads and the changelog.
 
-The current release, **0.1.11**, adds window tabs and compact browser tabs to Screen view. Frozen tabs keep their original site icons when available, and **Freeze all tabs** keeps working after the popup closes. This release also fixes a Windows installer issue that could crash virtual desktop tracking.
+The current release, **0.1.12**, adds automatic Windows updates from GitHub Releases and support for tabs discarded by Tab Freezer. Discarded tabs keep their timeline entry and last screenshot, and tracking resumes in the same entry when the tab wakes.
 
 ## Screenshots
 
