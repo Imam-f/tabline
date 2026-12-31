@@ -58,6 +58,18 @@ npm run dist
 
 Installers are placed in `release/`. `npm run dist:dir` creates an unpacked desktop build using the locally installed Electron runtime. On Windows, open `release/win-unpacked/Tabline.exe` (keep the whole folder together). Signing credentials are needed if you want to distribute signed builds.
 
+### Windows updates
+
+Installs made with the Windows setup executable check [GitHub Releases](https://github.com/Imam-f/tabline/releases) at startup and every four hours. Stable updates download in the background and install when you quit Tabline after saving your sessions. Use **Check for updates** in the system tray to check immediately, or **Restart to update** once your browser sessions have ended. Install an update-enabled build once to receive future updates.
+
+For each Windows release, publish the setup executable, its `.blockmap`, and `latest.yml` from the same build under the corresponding GitHub tag. Keep the generated filenames so the updater can find them. For example, for `v0.1.12`:
+
+```sh
+npm run dist -- --win nsis --x64 --publish never
+gh release create v0.1.12 release/Tabline.Setup.0.1.12.exe release/Tabline.Setup.0.1.12.exe.blockmap release/latest.yml --repo Imam-f/tabline --verify-tag --draft --generate-notes
+gh release edit v0.1.12 --repo Imam-f/tabline --draft=false --latest
+```
+
 ## What it does
 
 - **Browser launcher** — Helium by default, with Chrome as an option and a custom executable picker. If only Chrome is installed, it is preselected.
@@ -75,6 +87,8 @@ Installers are placed in `release/`. `npm run dist:dir` creates an unpacked desk
 - **Network instances** — monitor several Tabline machines simultaneously, with automatically updating remote timelines and reconnection. Client mode waits for another instance to request a saved-session restore on the client machine.
 - **Saved sessions** — automatically persist timelines, navigation history, and thumbnails locally. Click a saved session to select it, double-click to open it, or drag it to reorder. Organize sessions into folders, rename or delete them, and export an opened session as portable JSON. In **Saved sessions**, click **Import session** to load a JSON export, or **Import from remote** to choose a connected machine. Imports create independent local copies with new IDs, preserving history, thumbnails, groups, and tab connections. Open an imported session to view its timeline or restore its tabs locally. Deleting a session also deletes its browser data directory.
 - **Crash recovery** — save changes to disk before displaying updates, with atomic replacement and a backup of the previous save. After an interruption, open **Saved sessions** to recover the timeline and restore its open tabs. Folder organization and freezer data also recover from complete pending saves or backups.
+
+In Tabline-launched sessions, Tab Freezer and other extensions that discard Chromium tabs can unload a page without closing its timeline entry. Tabline keeps the last screenshot, pauses capture, and resumes when the tab wakes.
 - **Demo mode** — explore an example timeline without launching a browser. The standalone web preview (`npm run dev:web`) uses the demo; browser launching requires Electron.
 
 ## Long-term goals

@@ -19,6 +19,7 @@
     "dist:dir": "npm run build && electron-builder --dir --config.electronDist=node_modules/electron/dist"
   },
   "dependencies": {
+    "electron-updater": "^6.8.12",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -41,7 +42,11 @@
     "files": ["dist/**/*", "electron/**/*", "package.json"],
     "asarUnpack": ["electron/tabline-extension/**/*", "electron/virtual-desktop.ps1"],
     "directories": { "output": "release" },
-    "win": { "target": "nsis" },
+    "win": {
+      "target": "nsis",
+      "artifactName": "${productName}.Setup.${version}.${ext}",
+      "publish": { "provider": "github", "owner": "Imam-f", "repo": "tabline" }
+    },
     "mac": { "target": "dmg", "category": "public.app-category.developer-tools" },
     "linux": { "target": "AppImage", "category": "Development" }
   }

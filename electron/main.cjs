@@ -1,5 +1,6 @@
 const { app, BrowserWindow, ipcMain, dialog, Menu, Tray } = require('electron');
 const path = require('node:path');
+const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const { detectBrowsers } = require('./browser.cjs');
 const { openDebuggingSettings } = require('./active-browser.cjs');
@@ -8,6 +9,7 @@ const { VirtualDesktopResolver } = require('./virtual-desktop.cjs');
 const { NetworkManager } = require('./network.cjs');
 const { readSessionImport } = require('./session-import.cjs');
 const { IoWorkerClient } = require('./io-worker-client.cjs');
+const { startAppUpdates } = require('./app-updates.cjs');
 
 let window;
 let tray;
@@ -17,6 +19,7 @@ let quitting = false;
 let stoppingSessions = false;
 let virtualDesktopResolver;
 let network;
+let updates;
 const isDev = process.env.TABLINE_DEV === '1';
 
 // Separate data directories allow independent instances on the same machine.
@@ -104,6 +107,10 @@ else {
       return true;
     });
     Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' }]) : null);
+    if (process.platform === 'win32' && app.isPackaged && !isDev && !process.env.TABLINE_DATA_DIR &&
+        existsSync(path.join(path.dirname(process.execPath), 'Uninstall Tabline.exe'))) {
+      updates = startAppUpdates(require('electron-updater').autoUpdater, updateTrayMenu);
+    }
     createTray();
     createWindow();
     app.on('activate', showWindow);
@@ -122,23 +129,61 @@ else {
     }
     event.preventDefault();
     stoppingSessions = true;
-    manager.stopAll().catch((error) => console.error('Could not stop all sessions before quitting:', error)).finally(() => {
+    manager.stopAll().catch((error) => {
+      updates?.deferInstall();
+      console.error('Could not stop all sessions before quitting:', error);
+    }).finally(() => {
+      if (manager.hasRunningSessions()) updates?.deferInstall();
       quitting = true;
       app.quit();
     });
   });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-  app.on('will-quit', () => { tray?.destroy(); network?.stop(); virtualDesktopResolver?.dispose(); void ioWorker?.dispose(); });
+  app.on('will-quit', () => { updates?.dispose(); tray?.destroy(); network?.stop(); virtualDesktopResolver?.dispose(); void ioWorker?.dispose(); });
 }
 
 function createTray() {
   tray = new Tray(path.join(__dirname, 'tray.png'));
   tray.setToolTip('Tabline');
+  updateTrayMenu();
+  tray.on('click', showWindow);
+}
+
+function updateTrayMenu() {
+  if (!tray || tray.isDestroyed()) return;
+  const updateItems = [];
+  if (updates?.status === 'ready') {
+    updateItems.push({ label: `Restart to update to ${updates.version}`, click: restartForUpdate });
+  } else if (updates) {
+    const labels = { idle: 'Check for updates', checking: 'Checking for updates…', downloading: 'Downloading update…', installing: 'Installing update…' };
+    updateItems.push({ label: labels[updates.status], enabled: updates.status === 'idle', click: checkForUpdates });
+  }
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Tabline', click: showWindow },
+    ...updateItems,
     { label: 'Quit Tabline', click: () => app.quit() },
   ]));
-  tray.on('click', showWindow);
+}
+
+async function checkForUpdates() {
+  if (quitting || stoppingSessions) return;
+  const result = await updates.check();
+  if (quitting || stoppingSessions) return;
+  const messages = {
+    current: 'You’re running the latest version of Tabline.',
+    ready: `Tabline ${result.version} is ready. Restart from the tray or quit Tabline to install it.`,
+    error: 'Tabline couldn’t check for updates or download the release from GitHub. Try again later.',
+  };
+  if (messages[result.status]) void dialog.showMessageBox({ title: 'Tabline updates', message: messages[result.status] });
+}
+
+function restartForUpdate() {
+  if (quitting || stoppingSessions) return;
+  if (manager.hasRunningSessions()) {
+    void dialog.showMessageBox({ title: 'Tabline update ready', message: 'End your running browser sessions before restarting, or choose Quit Tabline to save your sessions and install the update.' });
+    return;
+  }
+  updates.restart();
 }
 
 function showWindow() {

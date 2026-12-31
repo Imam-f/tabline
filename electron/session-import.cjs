@@ -47,7 +47,7 @@ function normalizeImportedSession(value) {
       openerSource: (source) => ['navigation', 'cdp', 'focused-tab'].includes(source),
       extensionTabId: nullable(isInteger), extensionWindowId: nullable(isInteger), tabIndex: nullable(isInteger),
       pinned: isBoolean, active: isBoolean, focused: isBoolean, lastActiveAt: nullable(isTime),
-      inactiveScreenshotAt: nullable(isTime), frozen: isBoolean, frozenSlug: nullable(isString), originalUrl: nullable(isString),
+      inactiveScreenshotAt: nullable(isTime), discarded: isBoolean, frozen: isBoolean, frozenSlug: nullable(isString), originalUrl: nullable(isString),
       favicon: nullable(isFavicon),
       groupId: nullable(isInteger), groupTitle: nullable(isString), groupColor: nullable(isString), groupCollapsed: isBoolean,
       thumbnail: nullable((image) => isString(image) && image.startsWith('data:image/')), thumbnailAt: nullable(isTime),

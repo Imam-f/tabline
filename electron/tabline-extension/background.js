@@ -34,6 +34,7 @@ async function syncFreezingSetting() {
 // Keep events until the bridge acknowledges an exact mapping, including across
 // MV3 worker restarts. Snapshot sequencing never discards creation events.
 const knownTargets = new Map();
+const replacedTabs = new Map();
 let sourceOutbox = [];
 let sourceFlushScheduled = false;
 let sourceWork = chrome.storage.session.get('tablineSources').then((value) => {
@@ -120,7 +121,7 @@ async function sendFavicons(tabs, targets) {
     }
     const openIds = new Set(tabs.map((tab) => tab.id));
     for (const id of sentFavicons.keys()) if (!openIds.has(id)) sentFavicons.delete(id);
-    const pending = tabs.filter((tab) => targets.has(tab.id) && /^https?:\/\//.test(tab.url || '') &&
+    const pending = tabs.filter((tab) => !tab.discarded && targets.has(tab.id) && /^https?:\/\//.test(tab.url || '') &&
       !tab.url.startsWith(`${origin}/`) && tab.favIconUrl && sentFavicons.get(tab.id) !== `${tab.url}\n${tab.favIconUrl}`).slice(0, 24);
     const icons = (await Promise.all(pending.map(async (tab) => {
       const key = `${tab.url}\n${tab.favIconUrl}`;
@@ -156,6 +157,7 @@ async function sendSnapshot(tabIds = null) {
   const fallbackColors = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
   const payload = tabs.filter((tab) => tab.id !== undefined && (!tabIds || tabIds.has(tab.id))).map((tab) => ({
     targetId: targets.get(tab.id), tabId: tab.id, windowId: tab.windowId, index: tab.index, pinned: !!tab.pinned, active: !!tab.active, focused: focusedWindows.has(tab.windowId), url: tab.url, title: tab.title, groupId: tab.groupId ?? -1,
+    discarded: !!tab.discarded, replacesTabId: replacedTabs.get(tab.id),
     groupTitle: tab.groupId > -1 ? `Group ${tab.groupId}` : null,
     groupColor: tab.groupId > -1 ? fallbackColors[tab.groupId % fallbackColors.length] : null,
     groupCollapsed: false,
@@ -372,7 +374,7 @@ async function checkMirror() {
 }
 
 chrome.tabs.onCreated.addListener(() => sendSnapshot());
-chrome.tabs.onRemoved.addListener(() => sendSnapshot());
+chrome.tabs.onRemoved.addListener((id) => { replacedTabs.delete(id); sendSnapshot(); });
 chrome.tabs.onAttached.addListener(() => sendSnapshot());
 chrome.tabs.onDetached.addListener(() => sendSnapshot());
 chrome.tabs.onUpdated.addListener((id, change) => {
@@ -383,7 +385,11 @@ chrome.tabs.onActivated.addListener(() => sendSnapshot());
 chrome.tabs.onHighlighted.addListener(() => sendSnapshot());
 chrome.windows.onFocusChanged.addListener(() => sendSnapshot());
 chrome.tabs.onMoved.addListener(() => sendSnapshot());
-chrome.tabs.onReplaced.addListener(() => sendSnapshot());
+chrome.tabs.onReplaced.addListener((addedId, removedId) => {
+  replacedTabs.set(addedId, removedId);
+  replacedTabs.delete(removedId);
+  sendSnapshot();
+});
 chrome.tabGroups?.onCreated?.addListener(() => sendSnapshot());
 chrome.tabGroups?.onUpdated?.addListener(() => sendSnapshot());
 chrome.tabGroups?.onRemoved?.addListener(() => sendSnapshot());

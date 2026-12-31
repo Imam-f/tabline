@@ -173,6 +173,8 @@ class BrowserController extends EventEmitter {
     this.activityBusy = false;
     this.lastCompanionSnapshotAt = 0;
     this.exactTabTargets = new Map();
+    this.tabIdsByTarget = new Map();
+    this.targetIdsByTab = new Map();
     this.pendingTabSources = new Map();
     this.explicitOpeners = new Map();
     this.snapshotSequences = new Map();
@@ -304,7 +306,7 @@ class BrowserController extends EventEmitter {
   }
   tabForExtensionInfo(info = {}) {
     const tabs = this.session?.tabs || [];
-    return tabs.find((tab) => info.targetId && tab.id === info.targetId)
+    return tabs.find((tab) => info.targetId && tab.id === this.tabIdForTarget(info.targetId))
       || tabs.find((tab) => Number.isInteger(info.tabId) && tab.extensionTabId === info.tabId && (!Number.isInteger(info.windowId) || tab.extensionWindowId === info.windowId))
       || tabs.find((tab) => tab.windowId === String(info.windowId) && tab.url === info.url && tab.title === info.title)
       || null;
@@ -629,6 +631,8 @@ class BrowserController extends EventEmitter {
 
   async startTracking() {
     this.exactTabTargets.clear();
+    this.tabIdsByTarget.clear();
+    this.targetIdsByTab.clear();
     this.pendingTabSources.clear();
     this.explicitOpeners.clear();
     this.snapshotSequences.clear();
@@ -637,10 +641,12 @@ class BrowserController extends EventEmitter {
     this.client.on('Target.targetCreated', ({ targetInfo }) => this.onTarget(targetInfo, { created: discoveryReady }));
     this.client.on('Target.targetInfoChanged', ({ targetInfo }) => this.onTarget(targetInfo));
     this.client.on('Target.targetDestroyed', ({ targetId }) => {
-      const tab = this.session?.tabs.find((item) => item.id === targetId);
+      const tabId = this.tabIdForTarget(targetId);
+      if (this.targetIdForTab(tabId) !== targetId) return;
+      const tab = this.session?.tabs.find((item) => item.id === tabId);
       if (tab && !tab.closedAt) { tab.closedAt = Date.now(); if (!this.closingBrowser) tab.openAtEnd = false; this.publish(); }
-      clearTimeout(this.captureTimers.get(targetId));
-      this.captureTimers.delete(targetId);
+      clearTimeout(this.captureTimers.get(tabId));
+      this.captureTimers.delete(tabId);
     });
     this.client.on('disconnect', () => this.finish());
     this.status = 'live';
@@ -666,6 +672,9 @@ class BrowserController extends EventEmitter {
       if (!this.mirrorCompanionManaged) this.configureCompanion(info.targetId).catch(() => {});
       return;
     }
+    const tabId = this.tabIdForTarget(info.targetId);
+    if (this.targetIdForTab(tabId) !== info.targetId) return;
+    info = { ...info, targetId: tabId, openerId: this.tabIdForTarget(info.openerId) };
     if (info.type === 'page' && info.url?.startsWith('chrome-extension://')) {
       const index = this.session.tabs.findIndex((item) => item.id === info.targetId);
       if (index >= 0) { this.session.tabs.splice(index, 1); this.publish(); }
@@ -678,7 +687,7 @@ class BrowserController extends EventEmitter {
     const inferredParent = focused.length === 1 && Date.now() - (this.lastActivityObservedAt || 0) <= 4000 ? focused[0] : null;
     const frozenEntry = this.entryForUrl(info.url);
     const previousFrozenEntry = this.entryForTab(previous);
-    const shouldCapture = !frozenEntry && (!previous || previous.url !== info.url || previous.title !== info.title) && !previous?.inactiveScreenshotAt;
+    const shouldCapture = !frozenEntry && !previous?.discarded && (!previous || previous.url !== info.url || previous.title !== info.title) && !previous?.inactiveScreenshotAt;
     const tab = upsertTarget(this.session, info);
     if (!tab) return;
     if (!tab.openerId && inferredParent && inferredParent.id !== tab.id) {
@@ -821,11 +830,43 @@ class BrowserController extends EventEmitter {
     this.bridgePort = this.groupBridge.address().port;
   }
 
+  tabIdForTarget(targetId) { return this.tabIdsByTarget.get(targetId) || targetId; }
+  targetIdForTab(tabId) { return this.targetIdsByTab.get(tabId) || tabId; }
+
   rememberTabTarget(tabId, targetId) {
     if (Number.isSafeInteger(tabId) && tabId >= 0 && typeof targetId === 'string' && targetId.length > 0 && targetId.length <= 256) {
       // Only debugger-provided bindings enter this map, never URL-derived metadata.
-      if (!this.exactTabTargets.has(tabId)) this.exactTabTargets.set(tabId, targetId);
+      if (!this.exactTabTargets.has(tabId)) this.exactTabTargets.set(tabId, this.tabIdForTarget(targetId));
     }
+  }
+
+  reconcileDiscardedTab(info) {
+    if (!info.discarded || typeof info.targetId !== 'string' || !info.targetId || !Number.isSafeInteger(info.tabId) || !Number.isSafeInteger(info.replacesTabId)) return;
+    const tabs = this.session.tabs;
+    const previousId = this.exactTabTargets.get(info.replacesTabId);
+    const previous = tabs.find((tab) => tab.id === previousId || tab.extensionTabId === info.replacesTabId);
+    if (!previous || previous.url !== info.url || previous.id === this.tabIdForTarget(info.targetId)) return;
+    const replacement = tabs.find((tab) => tab.id === info.targetId);
+    this.tabIdsByTarget.set(info.targetId, previous.id);
+    this.targetIdsByTab.set(previous.id, info.targetId);
+    this.exactTabTargets.set(info.tabId, previous.id);
+    previous.closedAt = null;
+    previous.openAtEnd = true;
+    previous.discarded = true;
+    for (const id of [previous.id, info.targetId]) {
+      clearTimeout(this.captureTimers.get(id));
+      this.captureTimers.delete(id);
+    }
+    if (!replacement) return;
+    tabs.splice(tabs.indexOf(replacement), 1);
+    for (const tab of tabs) if (tab.openerId === replacement.id) tab.openerId = previous.id;
+    for (const entry of this.session.activityHistory || []) {
+      for (const window of entry.windows) if (window.tabId === replacement.id) window.tabId = previous.id;
+    }
+    for (const [id, opener] of this.explicitOpeners) {
+      if (opener.openerId === replacement.id) this.explicitOpeners.set(id, { ...opener, openerId: previous.id });
+    }
+    this.explicitOpeners.delete(replacement.id);
   }
 
   onTabSources(message) {
@@ -876,7 +917,10 @@ class BrowserController extends EventEmitter {
       if (message.sequence <= (this.snapshotSequences.get(source) || 0)) return;
       this.snapshotSequences.set(source, message.sequence);
     }
-    for (const info of message.tabs) this.rememberTabTarget(info.tabId, info.targetId);
+    for (const info of message.tabs) {
+      this.reconcileDiscardedTab(info);
+      this.rememberTabTarget(info.tabId, info.targetId);
+    }
     this.resolveTabSources();
     for (const info of message.tabs) this.onGroupInfo(info, false);
     if (!Object.hasOwn(message, 'focusedWindowId')) { this.publish(); return; }
@@ -897,13 +941,13 @@ class BrowserController extends EventEmitter {
     let changed = false;
     for (const icon of icons.slice(0, 24)) {
       if (!icon?.targetId || !isFavicon(icon.favicon)) continue;
-      const tab = this.session.tabs.find((item) => item.id === icon.targetId && !item.closedAt);
-      if (!tab || tab.frozen || tab.url !== icon.url || !freezableUrl(tab.url, this.bridgeOrigin())) continue;
+      const tab = this.session.tabs.find((item) => item.id === this.tabIdForTarget(icon.targetId) && !item.closedAt);
+      if (!tab || tab.frozen || tab.discarded || tab.url !== icon.url || !freezableUrl(tab.url, this.bridgeOrigin())) continue;
       if (tab.favicon !== icon.favicon) {
         tab.favicon = icon.favicon;
         changed = true;
       }
-      acknowledged.push(tab.id);
+      acknowledged.push(icon.targetId);
     }
     if (changed) this.publish();
     return { acknowledged };
@@ -942,7 +986,7 @@ class BrowserController extends EventEmitter {
     const client = this.client;
     try {
       const observations = [];
-      const tabs = this.session.tabs.filter((tab) => !tab.closedAt && tab.windowId);
+      const tabs = this.session.tabs.filter((tab) => !tab.closedAt && !tab.discarded && tab.windowId);
       // Sleeping renderers may never answer Runtime.evaluate. Keep focus probes
       // short and publish each batch instead of waiting for the entire browser.
       const probeOptions = { timeout: 300 };
@@ -950,7 +994,7 @@ class BrowserController extends EventEmitter {
         const batch = await Promise.all(tabs.slice(index, index + 16).map(async (tab) => {
           let sessionId;
           try {
-            ({ sessionId } = await client.send('Target.attachToTarget', { targetId: tab.id, flatten: true }, undefined, probeOptions));
+            ({ sessionId } = await client.send('Target.attachToTarget', { targetId: this.targetIdForTab(tab.id), flatten: true }, undefined, probeOptions));
             const result = await client.send('Runtime.evaluate', { expression: '({ visible: document.visibilityState === "visible", focused: document.hasFocus() })', returnByValue: true }, sessionId, probeOptions);
             const value = result.result?.value;
             return value && typeof value.visible === 'boolean' && typeof value.focused === 'boolean' ? { tab, ...value } : null;
@@ -977,12 +1021,19 @@ class BrowserController extends EventEmitter {
     const unique = (candidates) => candidates.length === 1 ? candidates[0] : null;
     // A supplied target ID is authoritative even before CDP discovers it.
     // Never apply that target's metadata to another tab sharing its URL.
-    const tab = info.targetId ? tabs.find((item) => item.id === info.targetId) : (
+    const tab = info.targetId ? tabs.find((item) => item.id === this.tabIdForTarget(info.targetId)) : (
       unique(tabs.filter((item) => item.windowId === String(info.windowId) && item.url === info.url && item.title === info.title))
       || unique(tabs.filter((item) => item.windowId === String(info.windowId) && item.url === info.url))
       || unique(tabs.filter((item) => item.url === info.url && item.title === info.title))
       || unique(tabs.filter((item) => item.url === info.url)));
     if (!tab) return;
+    if (typeof info.discarded === 'boolean' && !!tab.discarded !== info.discarded) {
+      tab.discarded = info.discarded;
+      if (tab.discarded) {
+        clearTimeout(this.captureTimers.get(tab.id));
+        this.captureTimers.delete(tab.id);
+      }
+    }
     const groupId = Number.isInteger(info.groupId) && info.groupId >= 0 ? info.groupId : null;
     const changed = tab.groupId !== groupId || tab.groupTitle !== (info.groupTitle || null) || tab.groupColor !== (info.groupColor || null) || tab.groupCollapsed !== (info.groupCollapsed || false);
     const orderChanged = Number.isInteger(info.index) && (tab.tabIndex !== info.index || tab.extensionWindowId !== info.windowId);
@@ -1022,6 +1073,7 @@ class BrowserController extends EventEmitter {
     const session = this.session;
     const tab = this.tabForExtensionInfo(tabInfo);
     if (!tab || tab.closedAt) throw new Error('This tab is no longer open.');
+    if (tab.discarded) return { tabId: tab.extensionTabId, targetId: tab.id, skipped: 'The browser has already discarded this tab.' };
     const url = tab.url;
     const currentEntry = this.entryForTab(tab);
     if (currentEntry && currentEntry.active && tab.url === this.freezerUrl(currentEntry.slug)) return { tabId: tab.extensionTabId, targetId: tab.id, shortUrl: this.freezerUrl(currentEntry.slug), slug: currentEntry.slug, frozen: true };
@@ -1158,7 +1210,7 @@ class BrowserController extends EventEmitter {
     if (!this.client) throw new Error('Browser is not connected.');
     let sessionId;
     try {
-      ({ sessionId } = await this.client.send('Target.attachToTarget', { targetId: id, flatten: true }));
+      ({ sessionId } = await this.client.send('Target.attachToTarget', { targetId: this.targetIdForTab(id), flatten: true }));
       const navigation = await this.client.send('Page.navigate', { url }, sessionId);
       if (navigation?.errorText) throw new Error(navigation.errorText);
     } finally {
@@ -1171,7 +1223,7 @@ class BrowserController extends EventEmitter {
     this.inactivityBusy = true;
     try {
       const now = Date.now();
-      for (const tab of this.session.tabs.filter((item) => !item.closedAt && !item.frozen && item.active === false && Number.isInteger(item.extensionTabId) && item.lastActiveAt)) {
+      for (const tab of this.session.tabs.filter((item) => !item.closedAt && !item.frozen && !item.discarded && item.active === false && Number.isInteger(item.extensionTabId) && item.lastActiveAt)) {
         try {
           const inactiveFor = now - tab.lastActiveAt;
           if (inactiveFor >= inactivityScreenshotAfter && !tab.inactiveScreenshotAt) {
@@ -1218,7 +1270,7 @@ class BrowserController extends EventEmitter {
   async refreshTargetLocation(tab) {
     if (!this.client || !tab || this.status !== 'live') return;
     try {
-      const location = await this.client.send('Browser.getWindowForTarget', { targetId: tab.id });
+      const location = await this.client.send('Browser.getWindowForTarget', { targetId: this.targetIdForTab(tab.id) });
       const windowId = String(location.windowId);
       const moved = tab.windowId && tab.windowId !== windowId;
       tab.windowId = windowId;
@@ -1252,10 +1304,11 @@ class BrowserController extends EventEmitter {
     const tab = this.session?.tabs.find((item) => item.id === id);
     const client = this.client;
     if (!tab || tab.closedAt || this.status !== 'live' || !client) return;
-    if (tab.frozen) return tab.thumbnail;
+    if (tab.frozen || tab.discarded) return tab.thumbnail;
+    const targetId = this.targetIdForTab(id);
     let sessionId;
     try {
-      ({ sessionId } = await client.send('Target.attachToTarget', { targetId: id, flatten: true }));
+      ({ sessionId } = await client.send('Target.attachToTarget', { targetId, flatten: true }));
       const metrics = await client.send('Page.getLayoutMetrics', {}, sessionId);
       const viewport = metrics.cssLayoutViewport || metrics.layoutViewport;
       const width = Math.max(1, viewport.clientWidth);
@@ -1264,7 +1317,7 @@ class BrowserController extends EventEmitter {
         format: 'jpeg', quality: 55, captureBeyondViewport: false,
         clip: { x: viewport.pageX || 0, y: viewport.pageY || 0, width, height, scale: 1 },
       }, sessionId);
-      if (tab.closedAt || this.client !== client) return;
+      if (tab.closedAt || tab.discarded || this.client !== client || targetId !== this.targetIdForTab(id)) return;
       tab.thumbnail = `data:image/jpeg;base64,${data}`;
       tab.thumbnailAt = Date.now();
       this.publish();
@@ -1278,7 +1331,7 @@ class BrowserController extends EventEmitter {
     if (this.captureBusy || this.status !== 'live') return;
     this.captureBusy = true;
     try {
-      for (const tab of this.session.tabs.filter((item) => !item.closedAt && !item.frozen && !item.inactiveScreenshotAt)) {
+      for (const tab of this.session.tabs.filter((item) => !item.closedAt && !item.frozen && !item.discarded && !item.inactiveScreenshotAt)) {
         if (this.status !== 'live') break;
         await this.capture(tab.id).catch(() => {});
       }
@@ -1287,12 +1340,12 @@ class BrowserController extends EventEmitter {
 
   async focusTab(id) {
     if (this.status !== 'live' || !this.session?.tabs.some((tab) => tab.id === id && !tab.closedAt)) throw new Error('This tab is no longer open.');
-    await this.client.send('Target.activateTarget', { targetId: id });
+    await this.client.send('Target.activateTarget', { targetId: this.targetIdForTab(id) });
   }
 
   async closeTab(id) {
     if (this.status !== 'live' || !this.session?.tabs.some((tab) => tab.id === id && !tab.closedAt)) throw new Error('This tab is no longer open.');
-    await this.client.send('Target.closeTarget', { targetId: id });
+    await this.client.send('Target.closeTarget', { targetId: this.targetIdForTab(id) });
   }
 
   async stop() {
@@ -1439,7 +1492,7 @@ class BrowserController extends EventEmitter {
       let tab;
       for (let attempt = 0; attempt < 50; attempt++) {
         tab = restored.targetId
-          ? this.session?.tabs.find((item) => item.id === restored.targetId)
+          ? this.session?.tabs.find((item) => item.id === this.tabIdForTarget(restored.targetId))
           : this.session?.tabs.find((item) => item.extensionWindowId === restored.extensionWindowId);
         if (tab?.windowBounds) break;
         await delay(100);

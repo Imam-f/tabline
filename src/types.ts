@@ -22,6 +22,7 @@ export interface BrowserTab {
   focused?: boolean;
   lastActiveAt?: number | null;
   inactiveScreenshotAt?: number | null;
+  discarded?: boolean;
   frozen?: boolean;
   frozenSlug?: string | null;
   originalUrl?: string | null;

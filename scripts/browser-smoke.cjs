@@ -99,6 +99,31 @@ const waitFor = async (predicate, label, timeout = 20000) => {
     await controller.capture(child.id);
     assert.ok(child.thumbnail?.startsWith('data:image/jpeg;base64,'), 'captures real tab thumbnail');
     assert.ok(child.thumbnail.length > 1000, 'thumbnail has image content');
+    if (companion) {
+      await controller.focusTab(parent.id);
+      await waitFor(() => Number.isInteger(child.extensionTabId), 'browser tab binding before discard');
+      const { sessionId: workerSession } = await controller.client.send('Target.attachToTarget', { targetId: companion.targetId, flatten: true });
+      try {
+        const { result } = await controller.client.send('Runtime.evaluate', {
+          expression: `chrome.tabs.discard(${child.extensionTabId}).then(tab => tab.discarded)`, awaitPromise: true, returnByValue: true,
+        }, workerSession);
+        assert.equal(result.value, true, 'the browser discarded the background tab');
+        await waitFor(() => child.discarded && !child.closedAt, 'discarded tab keeps its timeline entry');
+        const thumbnailAt = child.thumbnailAt;
+        assert.equal(await controller.capture(child.id), child.thumbnail, 'discarded tab returns its saved screenshot');
+        assert.equal(child.thumbnailAt, thumbnailAt);
+        assert.equal(controller.session.tabs.filter((tab) => tab.url === `${base}/child`).length, 1, 'a replaced target does not duplicate the tab');
+        const state = await controller.client.send('Runtime.evaluate', {
+          expression: `chrome.tabs.get(${child.extensionTabId}).then(tab => tab.discarded)`, awaitPromise: true, returnByValue: true,
+        }, workerSession);
+        assert.equal(state.result.value, true, 'capturing did not wake the discarded tab');
+        await controller.focusTab(child.id);
+        await waitFor(() => !child.discarded && !child.closedAt, 'tracking resumes in the same row after waking');
+        assert.equal(child.navigations.length, 1, 'discarding and waking does not add a visit to the same URL');
+      } finally {
+        await controller.client.send('Target.detachFromTarget', { sessionId: workerSession }).catch(() => {});
+      }
+    }
     await controller.client.send('Page.navigate', { url: `${base}/next` }, sessionId);
     await waitFor(() => parent.url === `${base}/next`, 'navigation');
     assert.ok(parent.navigations.length >= 2, 'navigation history should grow');

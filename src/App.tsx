@@ -668,7 +668,7 @@ function TabList({ tabs, now, atMarker, selectedId, currentTabId, activeTabIds, 
   const groups = groupTabsByDesktop(tabs);
   function renderRow(tab: BrowserTab) {
     const closed = !atMarker && !!tab.closedAt;
-    const status = closed ? 'Closed' : tab.frozen ? 'Frozen' : activeTabIds.has(tab.id)
+    const status = closed ? 'Closed' : tab.discarded ? 'Discarded' : tab.frozen ? 'Frozen' : activeTabIds.has(tab.id)
       ? tab.id === currentTabId ? 'Focused' : 'Active'
       : 'Open';
     return <button key={tab.id} data-tab-id={tab.id} aria-pressed={tab.id === selectedId}
@@ -680,7 +680,7 @@ function TabList({ tabs, now, atMarker, selectedId, currentTabId, activeTabIds, 
       </div>
       <span>{clock(tab.openedAt)}</span>
       <span>{duration(Math.min(tab.closedAt || now, now) - tab.openedAt)}</span>
-      <span className={`status-label ${closed ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{status}</span>
+      <span className={`status-label ${closed ? 'closed' : tab.frozen || tab.discarded ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{status}</span>
     </button>;
   }
 
@@ -845,12 +845,12 @@ function TimelineCanvas({ groups, allTabs, session, now, time, onTimeChange, sel
         <span className="row-number">{String(number).padStart(2, '0')}</span>
         {thumbnails && tab.thumbnail ? <img src={tab.thumbnail} alt=""/> : <SiteIcon tab={tab} size="small"/>}
         <span className="row-title">{tab.title || domain(tab.url)}</span>
-        {tab.frozen && <Snowflake size={13} aria-label="Frozen"/>}
+        {(tab.frozen || tab.discarded) && <Snowflake size={13} aria-label={tab.discarded ? 'Discarded' : 'Frozen'}/>}
         {tab.groupTitle && <i className="group-dot" style={{ background: tab.groupColor || 'currentColor' }} aria-label={tab.groupTitle}/>}
       </button>
       <button title={`${tab.title}\n${tab.originalUrl || tab.url}\nOpened ${clock(tab.openedAt)}${tab.closedAt ? ' · Closed ' + clock(tab.closedAt) : ' · Open'}`}
         aria-label={`View ${tab.title}`} tabIndex={-1}
-        className={`tab-bar ${tab.closedAt ? 'is-closed' : ''} ${tab.frozen ? 'is-frozen' : ''} ${selectedId === tab.id ? 'is-selected' : ''}`}
+        className={`tab-bar ${tab.closedAt ? 'is-closed' : ''} ${tab.frozen || tab.discarded ? 'is-frozen' : ''} ${selectedId === tab.id ? 'is-selected' : ''}`}
         style={{ left, width: barWidth, height: barHeight, top: (rowHeight - barHeight) / 2 }}
         onClick={() => onSelect(tab.id)} onDoubleClick={() => { if (!tab.closedAt) onFocus(tab.id); }}>
         {barWidth >= 65 && barHeight >= 16 && <>
@@ -988,22 +988,23 @@ function ScreenView({ tabs, initialTabId, onClose }: { tabs: BrowserTab[]; initi
 
 function TabDetail({ tab, session, now, onClose, onSelect, isLive, onFocus, onScreen, onCapture, onFreeze, onUnfreeze, onCloseTab }: { tab: BrowserTab; session: Session; now: number; onClose: () => void; onSelect: (id: string) => void; isLive: boolean; onFocus: () => void; onScreen: () => void; onCapture: () => void; onFreeze: () => void; onUnfreeze: () => void; onCloseTab: () => void }) {
   const [busy, setBusy] = useState(false);
+  const paused = tab.frozen || tab.discarded;
   const opener = session.tabs.find((item) => item.id === tab.openerId);
   const children = session.tabs.filter((item) => item.openerId === tab.id);
   const index = session.tabs.indexOf(tab);
   return <aside className="tab-detail"><div className="detail-heading"><span>Tab details <b>#{String(index + 1).padStart(2, '0')}</b></span><div><button className="icon-button" title="Previous tab" aria-label="Previous tab" disabled={index === 0} onClick={() => onSelect(session.tabs[index - 1].id)}><ChevronLeft size={15}/></button><button className="icon-button" title="Next tab" aria-label="Next tab" disabled={index === session.tabs.length - 1} onClick={() => onSelect(session.tabs[index + 1].id)}><ChevronRight size={15}/></button><button className="icon-button" aria-label="Close tab details" onClick={onClose}><X size={16}/></button></div></div><div className="detail-body">
      <div className="detail-preview">
-       {tab.thumbnail ? <button className="preview-image" onClick={onScreen} aria-haspopup="dialog" aria-label={`Open screenshot of ${tab.title}`} title="Open Screen view"><img src={tab.thumbnail} alt=""/></button> : <div className="no-preview"><Globe2 size={32}/><span>{tab.closedAt ? 'No preview captured' : 'Waiting for a preview'}</span></div>}
-       <span className="preview-badge"><span className={`tiny-dot ${tab.closedAt ? 'gray' : 'green'}`}/>{tab.closedAt ? 'Last snapshot' : tab.frozen ? 'Frozen snapshot' : 'Latest snapshot'}</span>
-       {isLive && !tab.closedAt && !tab.frozen && <button className="preview-refresh" disabled={busy} aria-label="Refresh thumbnail" title="Refresh thumbnail" onClick={async () => { setBusy(true); try { await onCapture(); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'spinning' : ''}/></button>}
+       {tab.thumbnail ? <button className="preview-image" onClick={onScreen} aria-haspopup="dialog" aria-label={`Open screenshot of ${tab.title}`} title="Open Screen view"><img src={tab.thumbnail} alt=""/></button> : <div className="no-preview"><Globe2 size={32}/><span>{tab.closedAt || paused ? 'No preview captured' : 'Waiting for a preview'}</span></div>}
+       <span className="preview-badge"><span className={`tiny-dot ${tab.closedAt || paused ? 'gray' : 'green'}`}/>{tab.closedAt || tab.discarded ? 'Last snapshot' : tab.frozen ? 'Frozen snapshot' : 'Latest snapshot'}</span>
+       {isLive && !tab.closedAt && !paused && <button className="preview-refresh" disabled={busy} aria-label="Refresh thumbnail" title="Refresh thumbnail" onClick={async () => { setBusy(true); try { await onCapture(); } finally { setBusy(false); } }}><RefreshCw size={13} className={busy ? 'spinning' : ''}/></button>}
      </div>
-     <div className="detail-tab-title"><SiteIcon tab={tab}/><div><h3>{tab.title}</h3>{tab.frozen && <span className="detail-group frozen-detail"><span/> Frozen snapshot</span>}{tab.groupTitle && <span className="detail-group" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}><span/> {tab.groupTitle}</span>}</div></div><div className="detail-url" title={tab.originalUrl || tab.url}>{(tab.originalUrl || tab.url).replace(/^https?:\/\//, '')}</div><span className={`status-label ${tab.closedAt && tab.closedAt <= now ? 'closed' : tab.frozen ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{tab.closedAt ? 'Closed tab' : tab.frozen ? 'Frozen snapshot' : 'Currently open'}</span>
+     <div className="detail-tab-title"><SiteIcon tab={tab}/><div><h3>{tab.title}</h3>{tab.groupTitle && <span className="detail-group" style={{ '--group-color': tab.groupColor || '#9ca8bb' } as React.CSSProperties}><span/> {tab.groupTitle}</span>}</div></div><div className="detail-url" title={tab.originalUrl || tab.url}>{(tab.originalUrl || tab.url).replace(/^https?:\/\//, '')}</div><span className={`status-label ${tab.closedAt && tab.closedAt <= now ? 'closed' : paused ? 'frozen' : 'open'}`}><span className="tiny-dot"/>{tab.closedAt ? 'Closed tab' : tab.discarded ? 'Discarded by browser' : tab.frozen ? 'Frozen snapshot' : 'Currently open'}</span>
     <div className="detail-metadata"><div><span>Opened at</span><strong>{clock(tab.openedAt)}<span className="seconds">:{String(new Date(tab.openedAt).getSeconds()).padStart(2, '0')}</span></strong></div><div><span>Duration</span><strong>{duration(Math.min(tab.closedAt || now, now) - tab.openedAt)}</strong></div>{tab.closedAt && <div><span>Closed at</span><strong>{clock(tab.closedAt)}</strong></div>}</div>
     <div className="detail-section"><div className="detail-section-label"><GitBranch size={14}/><span>CONNECTIONS</span></div>{opener ? <><p>{tab.openerSource === 'focused-tab' ? 'Inferred from focused tab' : 'Opened from'}</p><button className="related-tab" onClick={() => onSelect(opener.id)}><SiteIcon tab={opener} size="small"/><span>{opener.title}</span><ArrowUpRight size={13}/></button></> : <p className="root-note">No parent tab</p>}{children.length > 0 && <><p>Opened {children.length} {children.length === 1 ? 'tab' : 'tabs'}</p>{children.map((child) => <button className="related-tab" key={child.id} onClick={() => onSelect(child.id)}><SiteIcon tab={child} size="small"/><span>{child.title}</span><ArrowDownToLine size={12}/></button>)}</>}</div>
     <div className="detail-section navigation-section"><div className="detail-section-label"><Clock3 size={14}/><span>PAGE HISTORY</span><span className="count-pill">{tab.navigations.length}</span></div>{tab.navigations.slice(-4).reverse().map((nav, i) => <div className="navigation-item" key={`${nav.at}-${i}`}><span className="navigation-dot"/><div><strong title={nav.url}>{nav.title || domain(nav.url)}</strong><span>{clock(nav.at)}</span></div></div>)}{tab.navigations.length > 4 && <span className="history-more">+ {tab.navigations.length - 4} earlier pages in the export</span>}</div>
     {tab.groupHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Layers3 size={14}/><span>GROUP HISTORY</span><span className="count-pill">{tab.groupHistory.length - 1}</span></div>{tab.groupHistory.slice(1).reverse().map((group, i) => <div className="navigation-item" key={`${group.at}-${i}`}><span className="navigation-dot"/><div><strong>{group.title || 'Removed from tab group'}</strong><span>{clock(group.at)}</span></div></div>)}</div>}
     {tab.windowHistory.length > 1 && <div className="detail-section navigation-section"><div className="detail-section-label"><Monitor size={14}/><span>WINDOW MOVEMENT</span><span className="count-pill">{tab.windowHistory.length - 1}</span></div>{tab.windowHistory.slice(1).reverse().map((move, i) => <div className="navigation-item" key={`${move.at}-${i}`}><span className="navigation-dot"/><div><strong>Moved to window {move.windowId}</strong><span>{clock(move.at)}</span></div></div>)}</div>}
-      {isLive && !tab.closedAt ? <div className="detail-actions"><button className="button secondary full-width" onClick={onFocus}>Go to tab<ExternalLink size={14}/></button>{tab.frozen ? <button className="button secondary full-width" onClick={onUnfreeze}><RefreshCw size={14}/>Return to original page</button> : session.connectionMode !== 'attached' && <button className="button secondary full-width" onClick={onFreeze}><Snowflake size={14}/>Freeze tab</button>}<button className="text-button close-tab-button" onClick={onCloseTab}><X size={13}/>Close browser tab</button></div> : null}
+      {isLive && !tab.closedAt ? <div className="detail-actions"><button className="button secondary full-width" onClick={onFocus}>{tab.discarded ? 'Wake tab' : 'Go to tab'}<ExternalLink size={14}/></button>{tab.frozen ? <button className="button secondary full-width" onClick={onUnfreeze}><RefreshCw size={14}/>Return to original page</button> : !tab.discarded && session.connectionMode !== 'attached' && <button className="button secondary full-width" onClick={onFreeze}><Snowflake size={14}/>Freeze tab</button>}<button className="text-button close-tab-button" onClick={onCloseTab}><X size={13}/>Close browser tab</button></div> : null}
   </div></aside>;
 }
 
